@@ -1,4 +1,5 @@
-# SuperMimic-Reproduced casbot02 primitive collision model and CPU7 motor_parameters.json.
+# SuperMimic CPU8 training gains, torque limits and action scaling from
+# outputs/cpu8_X1_selection_20261109/training_assets/motor_parameters.json.
 # Joint order is MuJoCo qpos order (legs, waist, left arm, right arm).
 name: casbot02
 xml_path: ../../ufo/data/robots/casbot02/casbot02_primitives.xml
@@ -109,11 +110,11 @@ training:
     action_clip_value: 5.0
     normalize_action_to: 5.0
     effort_limit: [
-      120.0, 120.0, 80.0, 120.0, 80.0, 80.0,
-      120.0, 120.0, 80.0, 120.0, 80.0, 80.0,
-      60.0,
-      40.0, 40.0, 30.0, 40.0, 30.0, 30.0, 30.0,
-      40.0, 40.0, 30.0, 40.0, 30.0, 30.0, 30.0
+      150.0, 150.0, 120.0, 150.0, 120.0, 120.0,
+      150.0, 150.0, 120.0, 150.0, 120.0, 120.0,
+      120.0,
+      75.0, 75.0, 36.0, 75.0, 36.0, 36.0, 36.0,
+      75.0, 75.0, 36.0, 75.0, 36.0, 36.0, 36.0
     ]
     velocity_limit: [
       14, 14, 14, 14, 14, 14,
@@ -123,61 +124,61 @@ training:
       12.2, 12.2, 9.3, 12.2, 9.3, 9.3, 9.3
     ]
     stiffness:
-      leg_l1_joint: 276.3489232147048
-      leg_l2_joint: 276.3489232147048
-      leg_l3_joint: 114.48741104609199
-      leg_l4_joint: 276.3489232147048
-      leg_l5_joint: 114.48741104609199
-      leg_l6_joint: 114.48741104609199
-      leg_r1_joint: 276.3489232147048
-      leg_r2_joint: 276.3489232147048
-      leg_r3_joint: 114.48741104609199
-      leg_r4_joint: 276.3489232147048
-      leg_r5_joint: 114.48741104609199
-      leg_r6_joint: 114.48741104609199
-      waist_yaw_joint: 96.72212312514668
-      upper_left_1_joint: 130.27877808693228
-      upper_left_2_joint: 130.27877808693228
-      upper_left_3_joint: 96.72212312514668
-      upper_left_4_joint: 130.27877808693228
-      upper_left_5_joint: 96.72212312514668
-      upper_left_6_joint: 96.72212312514668
-      upper_left_7_joint: 96.72212312514668
-      upper_right_1_joint: 130.27877808693228
-      upper_right_2_joint: 130.27877808693228
-      upper_right_3_joint: 96.72212312514668
-      upper_right_4_joint: 130.27877808693228
-      upper_right_5_joint: 96.72212312514668
-      upper_right_6_joint: 96.72212312514668
-      upper_right_7_joint: 96.72212312514668
+      leg_l1_joint: 276.34892323050207
+      leg_l2_joint: 276.34892323050207
+      leg_l3_joint: 259.7561443113906
+      leg_l4_joint: 276.34892323050207
+      leg_l5_joint: 259.7561443113906
+      leg_l6_joint: 259.7561443113906
+      leg_r1_joint: 276.34892323050207
+      leg_r2_joint: 276.34892323050207
+      leg_r3_joint: 259.7561443113906
+      leg_r4_joint: 276.34892323050207
+      leg_r5_joint: 259.7561443113906
+      leg_r6_joint: 259.7561443113906
+      waist_yaw_joint: 259.7561443113906
+      upper_left_1_joint: 130.19982125917082
+      upper_left_2_joint: 130.19982125917082
+      upper_left_3_joint: 96.84055838348878
+      upper_left_4_joint: 130.19982125917082
+      upper_left_5_joint: 96.84055838348878
+      upper_left_6_joint: 96.84055838348878
+      upper_left_7_joint: 96.84055838348878
+      upper_right_1_joint: 130.19982125917082
+      upper_right_2_joint: 130.19982125917082
+      upper_right_3_joint: 96.84055838348878
+      upper_right_4_joint: 130.19982125917082
+      upper_right_5_joint: 96.84055838348878
+      upper_right_6_joint: 96.84055838348878
+      upper_right_7_joint: 96.84055838348878
     damping:
-      leg_l1_joint: 17.5929188596
-      leg_l2_joint: 17.5929188596
-      leg_l3_joint: 7.28849495612
-      leg_l4_joint: 17.5929188596
-      leg_l5_joint: 7.28849495612
-      leg_l6_joint: 7.28849495612
-      leg_r1_joint: 17.5929188596
-      leg_r2_joint: 17.5929188596
-      leg_r3_joint: 7.28849495612
-      leg_r4_joint: 17.5929188596
-      leg_r5_joint: 7.28849495612
-      leg_r6_joint: 7.28849495612
-      waist_yaw_joint: 6.15752160086
-      upper_left_1_joint: 8.29380460524
-      upper_left_2_joint: 8.29380460524
-      upper_left_3_joint: 6.15752160086
-      upper_left_4_joint: 8.29380460524
-      upper_left_5_joint: 6.15752160086
-      upper_left_6_joint: 6.15752160086
-      upper_left_7_joint: 6.15752160086
-      upper_right_1_joint: 8.29380460524
-      upper_right_2_joint: 8.29380460524
-      upper_right_3_joint: 6.15752160086
-      upper_right_4_joint: 8.29380460524
-      upper_right_5_joint: 6.15752160086
-      upper_right_6_joint: 6.15752160086
-      upper_right_7_joint: 6.15752160086
+      leg_l1_joint: 17.59291886010284
+      leg_l2_joint: 17.59291886010284
+      leg_l3_joint: 16.536589746259807
+      leg_l4_joint: 17.59291886010284
+      leg_l5_joint: 16.536589746259807
+      leg_l6_joint: 16.536589746259807
+      leg_r1_joint: 17.59291886010284
+      leg_r2_joint: 17.59291886010284
+      leg_r3_joint: 16.536589746259807
+      leg_r4_joint: 17.59291886010284
+      leg_r5_joint: 16.536589746259807
+      leg_r6_joint: 16.536589746259807
+      waist_yaw_joint: 16.536589746259807
+      upper_left_1_joint: 8.28877805723131
+      upper_left_2_joint: 8.28877805723131
+      upper_left_3_joint: 6.16506142340461
+      upper_left_4_joint: 8.28877805723131
+      upper_left_5_joint: 6.16506142340461
+      upper_left_6_joint: 6.16506142340461
+      upper_left_7_joint: 6.16506142340461
+      upper_right_1_joint: 8.28877805723131
+      upper_right_2_joint: 8.28877805723131
+      upper_right_3_joint: 6.16506142340461
+      upper_right_4_joint: 8.28877805723131
+      upper_right_5_joint: 6.16506142340461
+      upper_right_6_joint: 6.16506142340461
+      upper_right_7_joint: 6.16506142340461
   actuator:
     source: yaml
     model: builtin_position
@@ -185,30 +186,31 @@ training:
     # min_delay: 0
     # max_delay: 2
     joints:
-      leg_l1_joint: &leg_heavy {effort_limit: 120.0, velocity_limit: 14, armature: 0.07, friction: 0.0}
-      leg_l2_joint: *leg_heavy
-      leg_l3_joint: &leg_light {effort_limit: 80.0, velocity_limit: 14, armature: 0.029, friction: 0.0}
-      leg_l4_joint: *leg_heavy
-      leg_l5_joint: *leg_light
-      leg_l6_joint: *leg_light
-      leg_r1_joint: *leg_heavy
-      leg_r2_joint: *leg_heavy
-      leg_r3_joint: *leg_light
-      leg_r4_joint: *leg_heavy
-      leg_r5_joint: *leg_light
-      leg_r6_joint: *leg_light
-      waist_yaw_joint: &waist {effort_limit: 60.0, velocity_limit: 14, armature: 0.039, friction: 0.0}
-      upper_left_1_joint: &arm_heavy {effort_limit: 40.0, velocity_limit: 12.2, armature: 0.033, friction: 0.0}
-      upper_left_2_joint: *arm_heavy
-      upper_left_3_joint: &arm_light {effort_limit: 30.0, velocity_limit: 9.3, armature: 0.0245, friction: 0.0}
-      upper_left_4_joint: *arm_heavy
-      upper_left_5_joint: *arm_light
-      upper_left_6_joint: *arm_light
-      upper_left_7_joint: *arm_light
-      upper_right_1_joint: *arm_heavy
-      upper_right_2_joint: *arm_heavy
-      upper_right_3_joint: *arm_light
-      upper_right_4_joint: *arm_heavy
-      upper_right_5_joint: *arm_light
-      upper_right_6_joint: *arm_light
-      upper_right_7_joint: *arm_light
+      # Armature is the output-side rotor inertia in kg·m² for each motor model.
+      leg_l1_joint: &motor_10020_12 {effort_limit: 150.0, velocity_limit: 14, armature: 0.07, friction: 0.0}
+      leg_l2_joint: *motor_10020_12
+      leg_l3_joint: &motor_6416 {effort_limit: 120.0, velocity_limit: 14, armature: 0.065797, friction: 0.0}
+      leg_l4_joint: *motor_10020_12
+      leg_l5_joint: *motor_6416
+      leg_l6_joint: *motor_6416
+      leg_r1_joint: *motor_10020_12
+      leg_r2_joint: *motor_10020_12
+      leg_r3_joint: *motor_6416
+      leg_r4_joint: *motor_10020_12
+      leg_r5_joint: *motor_6416
+      leg_r6_joint: *motor_6416
+      waist_yaw_joint: *motor_6416
+      upper_left_1_joint: &motor_4315 {effort_limit: 75.0, velocity_limit: 12.2, armature: 0.03298, friction: 0.0}
+      upper_left_2_joint: *motor_4315
+      upper_left_3_joint: &motor_4310 {effort_limit: 36.0, velocity_limit: 9.3, armature: 0.02453, friction: 0.0}
+      upper_left_4_joint: *motor_4315
+      upper_left_5_joint: *motor_4310
+      upper_left_6_joint: *motor_4310
+      upper_left_7_joint: *motor_4310
+      upper_right_1_joint: *motor_4315
+      upper_right_2_joint: *motor_4315
+      upper_right_3_joint: *motor_4310
+      upper_right_4_joint: *motor_4315
+      upper_right_5_joint: *motor_4310
+      upper_right_6_joint: *motor_4310
+      upper_right_7_joint: *motor_4310

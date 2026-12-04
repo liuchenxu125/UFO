@@ -30,5 +30,8 @@ def test_casbot02_compiled_position_servos_match_motion_joint_order():
     np.testing.assert_allclose(model.actuator_biasprm[:, 1], -kp)
     np.testing.assert_allclose(model.actuator_biasprm[:, 2], -kd)
     np.testing.assert_allclose(model.actuator_forcerange, np.column_stack((-effort, effort)))
+    dof_indices = model.jnt_dofadr[model.actuator_trnid[:, 0]]
+    motors = env.robot_training["actuator"]["joints"]
+    np.testing.assert_allclose(model.dof_armature[dof_indices], [motors[name]["armature"] for name in names])
     scale = native.actions["actions"].scale
     np.testing.assert_allclose([scale[name] for name in names], 0.25 * effort / kp)
