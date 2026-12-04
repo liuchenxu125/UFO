@@ -303,6 +303,7 @@ def launch(args: argparse.Namespace) -> None:
             raise FileNotFoundError(
                 f"Missing motion data: {path}. For G1 run: bash scripts/download_data.sh g1_lafan. "
                 "For RP1 run: uv run python -m ufo.tools.rp1_motion_import --help. "
+                "For casbot02 CSVs use --data-manifest configs/data/casbot02_lafan.yaml. "
                 "Custom robots need --data-path or --data-manifest."
             )
     log_dir = Path(args.work_dir).expanduser().resolve()
@@ -360,7 +361,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--work-dir", default=None, help="Run directory; defaults to runs/<robot>_<agent>.")
     robot_args = parser.add_mutually_exclusive_group()
-    robot_args.add_argument("--robot", choices=tuple(BUILTIN_ROBOTS), help="Built-in robot: g1, rp1 or rpo (default: g1).")
+    robot_args.add_argument("--robot", choices=tuple(BUILTIN_ROBOTS), help="Select a built-in robot (default: g1).")
     robot_args.add_argument(
         "--robot-config",
         type=Path,

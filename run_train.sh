@@ -32,6 +32,9 @@ if [[ -z "${UFO_CACHE_DIR:-}" ]]; then
 fi
 
 mkdir -p "$UFO_CACHE_DIR/uv" "$UFO_CACHE_DIR/pycache" "$UFO_CACHE_DIR/tmp"
+# TorchInductor invokes its compiler from another directory.
+UFO_CACHE_DIR="$(cd -- "$UFO_CACHE_DIR" && pwd -P)"
+export UFO_CACHE_DIR
 
 export UV_CACHE_DIR="${UV_CACHE_DIR:-$UFO_CACHE_DIR/uv}"
 export PYTHONPYCACHEPREFIX="${PYTHONPYCACHEPREFIX:-$UFO_CACHE_DIR/pycache}"

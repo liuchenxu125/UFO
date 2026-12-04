@@ -413,10 +413,10 @@ def load_robot_training_spec(config_path: str | Path) -> RobotTrainingSpec:
     if actuator_source not in {"g1_mode15", "g1-mode_15", "yaml"}:
         raise ValueError("training.actuator.source must be one of: g1_mode15, g1-mode_15, yaml")
     actuator_model = actuator.get("model", "dc_motor")
-    if actuator_model not in {"dc_motor", "roboparty"}:
-        raise ValueError("training.actuator.model must be one of: dc_motor, roboparty")
-    if actuator_model == "roboparty" and actuator_source != "yaml":
-        raise ValueError("training.actuator.model=roboparty requires source=yaml")
+    if actuator_model not in {"dc_motor", "roboparty", "builtin_position"}:
+        raise ValueError("training.actuator.model must be one of: dc_motor, roboparty, builtin_position")
+    if actuator_model in {"roboparty", "builtin_position"} and actuator_source != "yaml":
+        raise ValueError(f"training.actuator.model={actuator_model} requires source=yaml")
     action_rescale = control.get("action_rescale", True)
     if not isinstance(action_rescale, bool):
         raise ValueError("training.control.action_rescale must be a boolean")
@@ -447,12 +447,12 @@ def load_robot_training_spec(config_path: str | Path) -> RobotTrainingSpec:
                     raise ValueError(f"training.actuator.joints.{joint}.rated_effort exceeds effort_limit")
                 if float(params["rated_velocity"]) > float(params["velocity_limit"]):
                     raise ValueError(f"training.actuator.joints.{joint}.rated_velocity exceeds velocity_limit")
-        if actuator_model == "roboparty":
+        if actuator_model in {"roboparty", "builtin_position"}:
             for key in ("min_delay", "max_delay"):
-                value = actuator.get(key)
+                value = actuator.get(key, 0 if actuator_model == "builtin_position" else None)
                 if type(value) is not int or value < 0:
                     raise ValueError(f"training.actuator.{key} must be a non-negative integer")
-            if actuator["min_delay"] > actuator["max_delay"]:
+            if actuator.get("min_delay", 0) > actuator.get("max_delay", 0):
                 raise ValueError("training.actuator.min_delay must not exceed max_delay")
 
     semantic = dict(training.get("semantics") or {})
@@ -514,6 +514,7 @@ BUILTIN_ROBOTS = {
     "g1": ("configs/robots/g1_29dof.yaml", "ufo/data/lafan_29dof_10s-clipped.pkl"),
     "rp1": ("configs/robots/rp1_3.yaml", "ufo/data/rp1_24dof_lafan_v7_10s-clipped.pkl"),
     "rpo": ("configs/robots/rpo.yaml", "ufo/data/rpo_23dof_lafan_grounded_10s-clipped.pkl"),
+    "casbot02": ("configs/robots/casbot02.yaml", "ufo/data/casbot02_motion.pkl"),
 }
 
 

@@ -27,3 +27,5 @@ model/
 
 # Downloaded or converted motion datasets are distributed separately.
 ufo/data/*.pkl
+!ufo/data/casbot02_motion.pkl
+!ufo/data/casbot02_motion_full.pkl

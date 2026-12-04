@@ -119,7 +119,7 @@ def write_mjlab_relabel_xml(
         pelvis_body = _first_worldbody_body(root)
     if pelvis_body is None:
         raise ValueError(f"Robot XML has no worldbody body for reward relabeling: {source_xml}")
-    if pelvis_body.get("name") != "pelvis" and _find_body(root, "pelvis") is None:
+    if not pelvis_body.get("name"):
         pelvis_body.set("name", "pelvis")
 
     site_name = "ufo_relabel_imu_site"
@@ -137,7 +137,7 @@ def write_mjlab_relabel_xml(
     for sensor in list(root.findall("sensor")):
         root.remove(sensor)
     sensor_root = ET.SubElement(root, "sensor")
-    ET.SubElement(sensor_root, "subtreelinvel", {"name": "torso_link_subtreelinvel", "body": "pelvis"})
+    ET.SubElement(sensor_root, "subtreelinvel", {"name": "torso_link_subtreelinvel", "body": pelvis_body.attrib["name"]})
     ET.SubElement(sensor_root, "framezaxis", {"name": "upvector_torso", "objtype": "site", "objname": site_name})
     ET.SubElement(sensor_root, "gyro", {"name": "imu-angular-velocity", "site": site_name})
 
@@ -235,18 +235,21 @@ def rot2eul(R: np.ndarray):
     return np.array((alpha, beta, gamma))
 
 
-def get_xpos(model: mujoco.MjModel, data: mujoco.MjData, name: str) -> np.ndarray:
+def _reward_body_id(model: mujoco.MjModel, name: str) -> int:
     index = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
+    if index == -1 and name == "pelvis":
+        # The generic relabel model measures subtree velocity on its configured base.
+        return int(model.sensor_objid[model.sensor("torso_link_subtreelinvel").id])
     assert index > -1
-    xpos = data.xpos[index].copy()
-    return xpos
+    return index
+
+
+def get_xpos(model: mujoco.MjModel, data: mujoco.MjData, name: str) -> np.ndarray:
+    return data.xpos[_reward_body_id(model, name)].copy()
 
 
 def get_xmat(model: mujoco.MjModel, data: mujoco.MjData, name: str) -> np.ndarray:
-    index = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
-    assert index > -1
-    xmat = data.xmat[index].reshape((3, 3)).copy()
-    return xmat
+    return data.xmat[_reward_body_id(model, name)].reshape((3, 3)).copy()
 
 
 def get_torso_upright(model: mujoco.MjModel, data: mujoco.MjData) -> float:

@@ -78,6 +78,37 @@ G1 包含 40 条动作；RP1 包含 55 条动作和 1,166 个训练片段；RPO 
 
 已有文件（包括 RPO 数据）时，见[本地数据放置说明](docs/ROBOT_ADAPTATION.md#use-converted-data)。自行转换源数据时，见 [RP1](docs/ROBOT_ADAPTATION.md#rp1-data-import) 和 [RPO](docs/ROBOT_ADAPTATION.md#rpo-data-import) 数据导入说明。
 
+### Casbot02 的 LaFAN1 动作
+
+本分支通过 Git LFS 提供 `ufo/data/casbot02_motion.pkl`（902 个训练片段）和 `ufo/data/casbot02_motion_full.pkl`（40 条完整动作）。克隆后可直接下载并使用默认训练数据：
+
+```bash
+git lfs pull --include='ufo/data/casbot02_motion*.pkl'
+./run_train.sh --robot casbot02 --agent fb --gpu-ids single \
+  --num-envs 128 --buffer-size 262144 --work-dir runs/casbot02_fb
+```
+
+如需从 CSV 重新转换，将重定向到 Casbot02 的 CSV 放在 `data/lafan1_casbot02/`，从仓库根目录执行以下命令。每行 34 列，依次是根位置 XYZ（米）、根四元数 XYZW 和按 MJCF 顺序排列的 27 个关节角（弧度）。这批源动作是 30 Hz，UFO 按 50 Hz 控制周期插值。
+
+```bash
+uv run python -m ufo.tools.motion_data build \
+  --robot configs/robots/casbot02.yaml \
+  --source 'data/lafan1_casbot02/*.csv' \
+  --format robot_state_csv --name casbot02_lafan --fps 30 \
+  --clip-seconds 10 --out configs/data/casbot02_lafan.yaml \
+  --force --rebuild-cache
+```
+
+命令会更新仓库内已有的清单，并打印训练和推理 PKL 的路径。训练片段按 10 秒无重叠切分，保留至少 1 秒的尾段。当前 40 条动作共 264,705 帧，生成 862 个整段和 40 个尾段。训练用同一份清单即可读取转换结果。
+
+```bash
+./run_train.sh --robot casbot02 --agent fb --gpu-ids single \
+  --data-manifest configs/data/casbot02_lafan.yaml \
+  --num-envs 128 --buffer-size 262144 --work-dir runs/casbot02_fb
+```
+
+Casbot02 配置采用 SuperMimic-Reproduced 的无掌、固定头部模型和 27 个隐式位置 PD 电机。物理步长为 5 ms，每 4 步更新一次动作。UFO 将归一化策略动作放大 5 倍，再按每个电机的 `0.25 × 力矩上限 / Kp` 转成相对默认姿态的角度偏移。电机力矩上限在仿真中生效，速度上限供 UFO 奖励使用。参见[机器人配置](configs/robots/casbot02.yaml)和[数据清单](configs/data/casbot02_lafan.yaml)。
+
 ## 训练
 
 准备好数据后，选择一条命令运行：

@@ -1,0 +1,2 @@
+ufo/data/casbot02_motion.pkl filter=lfs diff=lfs merge=lfs -text
+ufo/data/casbot02_motion_full.pkl filter=lfs diff=lfs merge=lfs -text

@@ -214,7 +214,7 @@ def make_mjlab_ufo_env_cfg(
 ):
     """Create an MJLab ManagerBasedRlEnvCfg with UFO robot metadata."""
     import mujoco
-    from mjlab.actuator import DcMotorActuatorCfg
+    from mjlab.actuator import BuiltinPositionActuatorCfg, DcMotorActuatorCfg
     from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
     from mjlab.envs import ManagerBasedRlEnvCfg
     from mjlab.envs import mdp as mjlab_mdp
@@ -242,8 +242,7 @@ def make_mjlab_ufo_env_cfg(
 
     def spec_fn():
         spec = mujoco.MjSpec.from_file(str(xml_path))
-        # The UFO Isaac path uses implicit position PD targets. XML motor
-        # actuators are removed so MJLab adds equivalent position actuators.
+        # MJLab builds each robot's configured actuators over the XML skeleton.
         for actuator in list(spec.actuators):
             spec.delete(actuator)
         if config.rewards.set_reward == "roboparty":
@@ -257,7 +256,7 @@ def make_mjlab_ufo_env_cfg(
     damping = _to_float_dict(config.robot.control.damping)
     effort_scale = float(getattr(config.robot, "dof_effort_limit_scale", 1.0))
     bfm_effort_limits = [float(x) for x in _to_list(config.robot.dof_effort_limit_list)]
-    from .actuators import _actuator_params_from_training
+    from .actuators import RoboPartyActuatorCfg, _actuator_params_from_training
 
     actuator_source, actuator_params = _actuator_params_from_training(dof_names, robot_training)
     effort_limits = actuator_params["effort_limit"]
@@ -265,34 +264,39 @@ def make_mjlab_ufo_env_cfg(
     armature = actuator_params["armature"]
     friction = actuator_params["friction"]
     actuator_settings = (robot_training or {}).get("actuator", {})
-    actuator_cfg_type = DcMotorActuatorCfg
-    actuator_kwargs = {}
-    if actuator_settings.get("model") == "roboparty":
-        from .actuators import RoboPartyActuatorCfg
-
-        actuator_cfg_type = RoboPartyActuatorCfg
-        actuator_kwargs = {
-            "delay_min_lag": actuator_settings["min_delay"],
-            "delay_max_lag": actuator_settings["max_delay"],
-        }
-
+    actuator_model = actuator_settings.get("model", "dc_motor")
     actuators = []
     for i, joint_name in enumerate(dof_names):
         kp = _match_joint_value(joint_name, stiffness)
         kd = _match_joint_value(joint_name, damping)
         effort_limit = effort_limits[i]
-        saturation_effort = effort_limit
-        if actuator_settings.get("model") == "roboparty":
-            saturation_effort = effort_limit / (1.0 - actuator_params["keep_velocity"][i] / velocity_limits[i])
-            actuator_kwargs["viscous_damping"] = actuator_params["viscous_friction"][i]
+        if actuator_model == "builtin_position":
+            actuator_cfg_type = BuiltinPositionActuatorCfg
+            # One shared command latency per environment, sampled after reset.
+            actuator_kwargs = dict(
+                delay_min_lag=actuator_settings.get("min_delay", 0),
+                delay_max_lag=actuator_settings.get("max_delay", 0),
+                delay_update_period=2**40,  # longer than an episode in physics steps
+                delay_per_env_phase=False,
+            )
+        elif actuator_model == "roboparty":
+            actuator_cfg_type = RoboPartyActuatorCfg
+            actuator_kwargs = dict(
+                velocity_limit=velocity_limits[i],
+                saturation_effort=effort_limit / (1.0 - actuator_params["keep_velocity"][i] / velocity_limits[i]),
+                viscous_damping=actuator_params["viscous_friction"][i],
+                delay_min_lag=actuator_settings["min_delay"],
+                delay_max_lag=actuator_settings["max_delay"],
+            )
+        else:
+            actuator_cfg_type = DcMotorActuatorCfg
+            actuator_kwargs = dict(saturation_effort=effort_limit, velocity_limit=velocity_limits[i])
         actuators.append(
             actuator_cfg_type(
                 target_names_expr=(joint_name,),
                 stiffness=kp,
                 damping=kd,
                 effort_limit=effort_limit,
-                saturation_effort=saturation_effort,
-                velocity_limit=velocity_limits[i],
                 armature=armature[i] if i < len(armature) else None,
                 frictionloss=friction[i] if i < len(friction) else None,
                 **actuator_kwargs,
@@ -307,7 +311,7 @@ def make_mjlab_ufo_env_cfg(
         raise ValueError("MJLab actuator effort limits unexpectedly include dof_effort_limit_scale")
     print(
         "[INFO] MJLab asset: "
-        f"xml_path={xml_path}, actuator_source={actuator_source}, "
+        f"xml_path={xml_path}, actuator_source={actuator_source}, actuator_model={actuator_model}, "
         f"actuator_count={len(actuators)}, joint_order={list(dof_names)}, "
         f"action_scale={[action_scale[name] for name in dof_names]}, "
         f"kp={[_match_joint_value(name, stiffness) for name in dof_names]}, "
@@ -332,7 +336,10 @@ def make_mjlab_ufo_env_cfg(
     robot_cfg = EntityCfg(
         spec_fn=spec_fn,
         init_state=init_state,
-        articulation=EntityArticulationInfoCfg(actuators=tuple(actuators), soft_joint_pos_limit_factor=1.0),
+        articulation=EntityArticulationInfoCfg(
+            actuators=tuple(actuators),
+            soft_joint_pos_limit_factor=float(config.rewards.reward_limit.soft_dof_pos_limit) if actuator_model == "builtin_position" else 1.0,
+        ),
         sort_actuators=True,
     )
     sensors = (
@@ -403,11 +410,12 @@ def make_mjlab_ufo_env_cfg(
         )
     if bool(domain_rand.get("randomize_base_com", False)):
         base_com_range = domain_rand.base_com_range
+        base_com_body = domain_rand.get("base_com_body") or config.robot.torso_name
         events["random_base_com"] = EventTermCfg(
             mode="startup",
             func=mjlab_dr.body_com_offset,
             params={
-                "asset_cfg": SceneEntityCfg("robot", body_names=(str(config.robot.torso_name),)),
+                "asset_cfg": SceneEntityCfg("robot", body_names=(str(base_com_body),)),
                 "operation": "add",
                 "ranges": {
                     0: tuple(float(x) for x in _to_list(base_com_range.x)),
@@ -548,7 +556,7 @@ def resolve_task_config(env, num_envs):
                    if task.domain_rand.get(name, False)]
     if unsupported:
         raise ValueError(f"Unsupported mjlab domain randomization: {', '.join(unsupported)}. "
-                         "RP1 motor delay is configured separately in training.actuator.")
+                         "Motor delay is configured separately in training.actuator.")
     if env.max_episode_length_s is not None:
         task.max_episode_length_s = env.max_episode_length_s
     if any(task.termination.values()):

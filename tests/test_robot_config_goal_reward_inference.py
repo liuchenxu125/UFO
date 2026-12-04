@@ -27,6 +27,9 @@ from ufo.inference.reward_inference import (
     _is_non_g1_locomotion_task,
     _load_replay_buffer,
     _resolve_reward_tasks,
+    get_center_of_mass_linvel,
+    get_xmat,
+    get_xpos,
     write_g1_mjlab_relabel_xml,
     write_mjlab_relabel_xml,
 )
@@ -115,6 +118,7 @@ def _write_tiny_robot_config(root: Path) -> Path:
       </body>
     </body>
   </worldbody>
+  <contact><exclude body1="base" body2="link2"/></contact>
   <actuator>
     <motor name="old_joint1_motor" joint="joint1"/>
   </actuator>
@@ -403,8 +407,14 @@ class RobotConfigGoalRewardInferenceTest(unittest.TestCase):
             self.assertEqual(model.nu, 2)
             self.assertEqual(data.ctrl.size, 2)
             text = output.read_text()
-            self.assertIn('body="pelvis"', text)
             self.assertEqual(text.count("<motor "), 2)
+            self.assertEqual(model.nexclude, 1)
+            data.qpos[:7] = [1, 2, 0.75, 0.5, 0.5, 0.5, 0.5]
+            data.qvel[:3] = [0.3, -0.1, 0.2]
+            mujoco.mj_forward(model, data)
+            np.testing.assert_allclose(get_xpos(model, data, "pelvis"), data.qpos[:3])
+            np.testing.assert_allclose(get_xmat(model, data, "pelvis"), data.body("base").xmat.reshape(3, 3))
+            np.testing.assert_allclose(get_center_of_mass_linvel(model, data), data.qvel[:3])
             self.assertTrue(robot_config.exists())
 
     def test_g1_relabel_uses_config_joint_order_and_preserves_torso_sensors(self) -> None:
