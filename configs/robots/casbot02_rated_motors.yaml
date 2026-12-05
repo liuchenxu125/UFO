@@ -1,0 +1,30 @@
+# Output-shaft ratings used for the Casbot02 RoboParty reward terms.
+# ENCOS Joint Motor Datasheet V3.10.7, printed pages 45, 27, 15 and 9.
+# Torque in N·m and speed in revolutions per minute.
+leg_l1_joint: &EC-A10020-P1-12 {rated_effort: 50, rated_speed_rpm: 127}
+leg_l2_joint: *EC-A10020-P1-12
+leg_l3_joint: &EC-A6416-P2-25 {rated_effort: 40, rated_speed_rpm: 107}
+leg_l4_joint: *EC-A10020-P1-12
+leg_l5_joint: *EC-A6416-P2-25
+leg_l6_joint: *EC-A6416-P2-25
+leg_r1_joint: *EC-A10020-P1-12
+leg_r2_joint: *EC-A10020-P1-12
+leg_r3_joint: *EC-A6416-P2-25
+leg_r4_joint: *EC-A10020-P1-12
+leg_r5_joint: *EC-A6416-P2-25
+leg_r6_joint: *EC-A6416-P2-25
+waist_yaw_joint: *EC-A6416-P2-25
+upper_left_1_joint: &EC-A4315-P2-36 {rated_effort: 25, rated_speed_rpm: 109}
+upper_left_2_joint: *EC-A4315-P2-36
+upper_left_3_joint: &EC-A4310-P2-36 {rated_effort: 12, rated_speed_rpm: 75}
+upper_left_4_joint: *EC-A4315-P2-36
+upper_left_5_joint: *EC-A4310-P2-36
+upper_left_6_joint: *EC-A4310-P2-36
+upper_left_7_joint: *EC-A4310-P2-36
+upper_right_1_joint: *EC-A4315-P2-36
+upper_right_2_joint: *EC-A4315-P2-36
+upper_right_3_joint: *EC-A4310-P2-36
+upper_right_4_joint: *EC-A4315-P2-36
+upper_right_5_joint: *EC-A4310-P2-36
+upper_right_6_joint: *EC-A4310-P2-36
+upper_right_7_joint: *EC-A4310-P2-36

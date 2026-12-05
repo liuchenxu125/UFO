@@ -66,6 +66,21 @@ class TrainConfigTest(unittest.TestCase):
             self.assertEqual(candidate.checkpoint_every_steps, 3_200_000)
             self.assertEqual(candidate.buffer_every_steps, 16_000_000)
 
+    def test_casbot02_no_lie_down_uses_same_robot_and_separate_run(self) -> None:
+        tasks = []
+        for flags, enabled, probability, work_dir in (
+            ([], True, 0.3, "runs/casbot02_fb"),
+            (["--disable-lie-down-init"], False, 0.0, "runs/casbot02_fb_no_lie_down"),
+        ):
+            args = self._parse("--robot", "casbot02", *flags)
+            self.assertEqual(args.work_dir, work_dir)
+            cfg = self._config(robot_config=args.robot_config, disable_lie_down_init=args.disable_lie_down_init)
+            task = resolve_task_config(cfg.env, 1)
+            self.assertEqual(task.pop("lie_down_init"), enabled)
+            self.assertEqual(task.pop("lie_down_init_prob"), probability)
+            tasks.append(task)
+        self.assertEqual(tasks[0], tasks[1])
+
     def test_explicit_intervals_survive_current_config_serialization(self) -> None:
         for name, interval, checkpoint_steps in (("fb", 150, 9_600_000), ("tech", 100, 5_000_000), ("fb", 37, 3_200_000)):
             with self.subTest(agent=name, interval=interval):

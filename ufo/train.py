@@ -7,6 +7,7 @@ Algorithm defaults live with their configs; command-line arguments can override 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from copy import deepcopy
 from pathlib import Path
@@ -54,6 +55,7 @@ from ufo.tools.robot_config import (
 )
 from ufo.training.config import DEFAULT_BUFFER_EVERY_STEPS, DEFAULT_CHECKPOINT_EVERY_STEPS, TrainConfig
 from ufo.training.evaluation import TrackingEvaluationConfig
+from ufo.training.profiles import CASBOT02_PROFILES, apply_casbot02_profile
 
 
 def canonical_agent_name(agent: str) -> str:
@@ -89,6 +91,8 @@ def build_mjlab_config(
     buffer_size: int = DEFAULT_BUFFER_SIZE,
     disable_dr: bool = False,
     disable_obs_noise: bool = False,
+    disable_lie_down_init: bool = False,
+    training_profile: str | None = None,
     lr_scale: float = 1.0,
     clip_grad_norm: float = 0.0,
     cartwheel_aux_safe: bool = False,
@@ -100,7 +104,13 @@ def build_mjlab_config(
     agent = canonical_agent_name(agent)
     if (network_width is not None or shared_critic is not None) and agent != "fb":
         raise ValueError("Network width and shared critic are currently supported for FB")
+    if training_profile and robot_config is None:
+        robot_config = builtin_robot_config("casbot02")
     robot_training = load_robot_training_spec(select_robot_config(robot_config))
+    if training_profile is not None:
+        if training_profile == "g1" and disable_lie_down_init:
+            raise ValueError("The Casbot02 g1 training profile uses 30% lie-down resets")
+        robot_training = apply_casbot02_profile(robot_training, training_profile)
     evaluations = []
     run_eval_and_prioritization = not smoke and not disable_eval_prioritization
     if run_eval_and_prioritization:
@@ -137,6 +147,8 @@ def build_mjlab_config(
             raise ValueError("num_agent_updates must be positive")
         train_runtime["num_agent_updates"] = int(num_agent_updates)
     task_overrides = deepcopy(robot_training.task_overrides)
+    if disable_lie_down_init:
+        task_overrides.update(lie_down_init=False, lie_down_init_prob=0.0)
     if cartwheel_aux_safe:
         if agent != "fb":
             raise ValueError("--cartwheel-aux-safe is only supported with --agent fb")
@@ -148,6 +160,13 @@ def build_mjlab_config(
         key: value for key, value in robot_training.train_overrides.items()
         if key in {"eval_every_steps", "eval_at_start", "log_every_steps", "prioritization_scale"}
     })
+    robot_env = robot_training.to_env_dict()
+    tags = {"backend": "mjlab", "agent": agent, "distributed_rank": distributed_rank, "distributed_world_size": distributed_world_size}
+    if training_profile:
+        tags["training_profile"] = training_profile
+        # Keep the Casbot02 solver for both sides of the reward/DR comparison.
+        if training_profile == "rp1":
+            robot_env["use_roboparty_solver"] = False
     return TrainConfig(
         name="TrainConfig",
         agent=agent_cfg,
@@ -158,7 +177,7 @@ def build_mjlab_config(
             data_mix_weights=data_mix_weights,
             mjcf_path=robot_training.robot.xml_path,
             robot_config_path=str(robot_training.config_path),
-            robot_training=robot_training.to_env_dict(),
+            robot_training=robot_env,
             task_overrides=task_overrides,
             max_episode_length_s=None,
             disable_obs_noise=disable_obs_noise,
@@ -183,13 +202,13 @@ def build_mjlab_config(
         wandb_ename=os.environ.get("WANDB_ENTITY"),
         wandb_gname=f"ufo_{agent}",
         wandb_pname=os.environ.get("WANDB_PROJECT", DEFAULT_WANDB_PROJECT),
-        wandb_run_name=wandb_run_name or f"ufo_{agent}",
+        wandb_run_name=wandb_run_name or (f"casbot02_{agent}_{training_profile}" if training_profile else f"ufo_{agent}"),
         buffer_device=agent_device,
         disable_tqdm=True,
         evaluations=evaluations,
         distributed_rank=distributed_rank,
         distributed_world_size=distributed_world_size,
-        tags={"backend": "mjlab", "agent": agent, "distributed_rank": distributed_rank, "distributed_world_size": distributed_world_size},
+        tags=tags,
         **train_runtime,
     )
 
@@ -261,6 +280,8 @@ def run_train(args: argparse.Namespace, log_dir: Path) -> None:
         buffer_size=args.buffer_size,
         disable_dr=bool(args.disable_dr),
         disable_obs_noise=bool(args.disable_obs_noise),
+        disable_lie_down_init=args.disable_lie_down_init,
+        training_profile=args.training_profile,
         lr_scale=args.lr_scale,
         clip_grad_norm=args.clip_grad_norm,
         cartwheel_aux_safe=bool(args.cartwheel_aux_safe),
@@ -279,6 +300,7 @@ def run_train(args: argparse.Namespace, log_dir: Path) -> None:
         f"num_agent_updates={cfg.num_agent_updates}, update_agent_every_local={cfg.update_agent_every}, "
         f"cartwheel_aux_safe={args.cartwheel_aux_safe}, lr_scale={args.lr_scale}, clip_grad_norm={args.clip_grad_norm}, "
         f"disable_dr={cfg.env.disable_domain_randomization}, disable_obs_noise={cfg.env.disable_obs_noise}, "
+        f"training_profile={args.training_profile}, lie_down_init_prob={cfg.env.task_overrides.get('lie_down_init_prob', 0.0)}, "
         f"precision={'BF16 AMP (FP32 parameters)' if getattr(cfg.agent.train, 'use_bf16_amp', False) else 'FP32/TF32'}, "
         "compile=network_forwards, cuda_optimizer=fused_Adam, gradient_sync=manual_128MiB, "
         f"shared_critic={getattr(cfg.agent.model.archi, 'shared_critic', False)}, "
@@ -307,6 +329,11 @@ def launch(args: argparse.Namespace) -> None:
                 "Custom robots need --data-path or --data-manifest."
             )
     log_dir = Path(args.work_dir).expanduser().resolve()
+    previous_config = log_dir / "config.json"
+    if previous_config.is_file():
+        previous_profile = json.loads(previous_config.read_text()).get("tags", {}).get("training_profile")
+        if previous_profile != getattr(args, "training_profile", None):
+            raise ValueError(f"{log_dir} belongs to a different training profile. Choose a separate --work-dir.")
     log_dir.mkdir(parents=True, exist_ok=True)
     if args.gpu_ids in (None, "single"):
         run_train(args, log_dir)
@@ -360,6 +387,8 @@ def parse_args() -> argparse.Namespace:
         "--gpu-ids", default="single", help="'single', 'all', or a comma-separated GPU id list relative to CUDA_VISIBLE_DEVICES."
     )
     parser.add_argument("--work-dir", default=None, help="Run directory; defaults to runs/<robot>_<agent>.")
+    parser.add_argument("--training-profile", choices=tuple(CASBOT02_PROFILES),
+                        help="Casbot02 comparison: g1 uses 30%% lie-down resets, rp1 uses RP1.3 rewards/DR and 0%%.")
     robot_args = parser.add_mutually_exclusive_group()
     robot_args.add_argument("--robot", choices=tuple(BUILTIN_ROBOTS), help="Select a built-in robot (default: g1).")
     robot_args.add_argument(
@@ -428,6 +457,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--disable-dr", action="store_true", help="Disable domain randomization for training.")
     parser.add_argument("--disable-obs-noise", action="store_true", help="Disable observation noise for training.")
+    parser.add_argument("--disable-lie-down-init", action="store_true",
+                        help="Use reference motion poses for all resets. Adds _no_lie_down to the default run directory.")
     parser.add_argument("--lr-scale", type=float, default=1.0, help="Scale FB learning rates. TeCH preset ignores this value.")
     parser.add_argument("--clip-grad-norm", type=float, default=0.0, help="Enable FB actor/FB gradient clipping when > 0.")
     parser.add_argument(
@@ -476,13 +507,23 @@ def parse_args() -> argparse.Namespace:
 
     if args.robot is not None:
         args.robot_config = builtin_robot_config(args.robot)
+    elif args.training_profile and args.robot_config is None and manifest_robot_config is None:
+        args.robot_config = builtin_robot_config("casbot02")
     args.robot_config = select_robot_config(args.robot_config, manifest_robot_config)
+    robot_spec = load_robot_training_spec(args.robot_config)
+    if args.training_profile and robot_spec.robot.name != "casbot02":
+        parser.error("--training-profile requires Casbot02")
+    if args.training_profile == "g1" and args.disable_lie_down_init:
+        parser.error("--training-profile g1 uses 30% lie-down resets and conflicts with --disable-lie-down-init")
     if args.data_path is None:
         args.data_path = default_robot_data(args.robot_config)
     if args.work_dir is None:
         robot_name = next((name for name in BUILTIN_ROBOTS if args.robot_config == builtin_robot_config(name)), args.robot_config.stem)
-        args.work_dir = f"runs/{robot_name}_{args.agent}"
-    baseline = load_robot_training_spec(args.robot_config).train_overrides
+        suffix = "_no_lie_down" if args.disable_lie_down_init else ""
+        if args.training_profile:
+            suffix = f"_{CASBOT02_PROFILES[args.training_profile]}"
+        args.work_dir = f"runs/{robot_name}_{args.agent}{suffix}"
+    baseline = robot_spec.train_overrides
     allowed = {"seed", "num_env_steps", "checkpoint_every_steps", "eval_every_steps", "eval_at_start", "log_every_steps", "prioritization_scale"}
     if set(baseline) - allowed:
         raise ValueError(f"Unsupported training.train_overrides: {sorted(set(baseline) - allowed)}")

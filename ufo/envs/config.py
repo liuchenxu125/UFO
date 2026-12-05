@@ -92,10 +92,6 @@ def _patch_ufo_robot_config(config, robot_training: dict[str, Any] | None) -> No
     config.robot.dof_vel_limit_list = list(robot_training["velocity_limits"])
     config.robot.dof_effort_limit_list = list(robot_training["effort_limits"])
     config.robot.dof_effort_limit_scale = float(robot_training.get("effort_limit_scale", 1.0))
-    actuator = robot_training.get("actuator", {})
-    if actuator.get("model") == "roboparty":
-        config.robot.rated_effort = [float(actuator["joints"][name]["rated_effort"]) for name in dof_names]
-        config.robot.rated_velocity = [float(actuator["joints"][name]["rated_velocity"]) for name in dof_names]
 
     if config.robot.get("init_state") is None:
         config.robot.init_state = OmegaConf.create({})
@@ -479,7 +475,7 @@ def make_mjlab_ufo_env_cfg(
         )
 
     physics_options = {}
-    if config.rewards.set_reward == "roboparty":
+    if (robot_training or {}).get("use_roboparty_solver", config.rewards.set_reward == "roboparty"):
         physics_options = {"integrator": "implicitfast", "cone": "pyramidal", "iterations": 100, "ls_iterations": 50, "tolerance": 1e-6}
     return ManagerBasedRlEnvCfg(
         decimation=int(config.simulator.config.sim.control_decimation),
@@ -526,6 +522,11 @@ def resolve_task_config(env, num_envs):
     wrapper = OmegaConf.create({"robot": robot})
     _patch_ufo_robot_config(wrapper, env.robot_training)
     task.robot = wrapper.robot
+    actuator = env.robot_training.get("actuator", {})
+    if task.rewards.set_reward == "roboparty" or actuator.get("model") == "roboparty":
+        # The rated-load penalties also apply to native MuJoCo position servos.
+        for field in ("rated_effort", "rated_velocity"):
+            task.robot[field] = [float(actuator["joints"][name][field]) for name in task.robot.dof_names]
     task.robot.motion.motion_file = env.motion_data_path
     if env.data_mix_weights is not None:
         task.robot.motion.motion_file_weights = env.data_mix_weights

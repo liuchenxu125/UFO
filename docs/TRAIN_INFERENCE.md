@@ -95,6 +95,22 @@ CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 UFO_TEST_DISTRIBUTED_BACKEND=nccl \
   uv run --with pytest python -m pytest tests/test_distributed_tracking_eval.py
 ```
 
+## Casbot02 comparison tasks
+
+From the repository root, start the eight-GPU launcher with the desired profile.
+
+```bash
+./scripts/train_casbot02_profile.sh g1    # 30% lie-down resets, runs/casbot02_fb_g1_lie30
+./scripts/train_casbot02_profile.sh rp1   #  0% lie-down resets, runs/casbot02_fb_rp1_lie0
+```
+
+The launcher passes `--robot casbot02 --training-profile g1` or `--training-profile rp1`.
+Both use the Casbot02 motion library, CPU8 nominal servos, seed 4728 and 192M global steps.
+The RP1.3 profile applies its environment and FB reward weights, domain randomization and 0–2 physics-step command delay.
+In this Casbot02 profile, all 27 joints have nominal dry friction of 0.01 N·m. Each environment samples 0.008–0.012 N·m per joint at startup.
+Its rated-speed and rated-torque penalties use [Casbot02 motor ratings](../configs/robots/casbot02_rated_motors.yaml).
+Both use the same Casbot02 solver and observation history. The existing `scripts/train_casbot02_no_lie_down.sh` still selects G1 rewards with 0% lie-down resets.
+
 ## FB Training
 
 FB defaults to width 1024 and six hidden layers with a shared critic trunk,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from pathlib import Path
@@ -520,6 +521,25 @@ BUILTIN_ROBOTS = {
 
 def builtin_robot_config(name: str) -> Path:
     return Path(__file__).resolve().parents[2] / BUILTIN_ROBOTS[name][0]
+
+
+def casbot02_rp1_actuator(spec: RobotTrainingSpec, rp1_actuator: dict[str, Any]) -> dict[str, Any]:
+    """Apply the Casbot02 RP1 profile's dry friction, rating thresholds and command delay."""
+    ratings = OmegaConf.load(builtin_robot_config("casbot02").with_name("casbot02_rated_motors.yaml"))
+    names = spec.robot.control_joint_names
+    if set(ratings) != set(names):
+        raise ValueError("Casbot02 motor rating names must match the model's controlled joints")
+    actuator = deepcopy(spec.actuator)
+    for name in names:
+        motor = actuator["joints"][name]
+        effort = float(ratings[name].rated_effort)
+        speed = float(ratings[name].rated_speed_rpm) * (math.tau / 60.0)
+        if not (0 < effort <= motor["effort_limit"] and 0 < speed <= motor["velocity_limit"]):
+            raise ValueError(f"Invalid Casbot02 output-shaft ratings for {name}")
+        motor.update(friction=0.01, rated_effort=effort, rated_velocity=speed)
+    for key in ("min_delay", "max_delay"):
+        actuator[key] = rp1_actuator[key]
+    return actuator
 
 
 def select_robot_config(cli_robot_config: str | Path | None, manifest_robot_config: str | Path | None = None) -> Path:
