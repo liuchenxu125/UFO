@@ -108,8 +108,10 @@ def build_mjlab_config(
         robot_config = builtin_robot_config("casbot02")
     robot_training = load_robot_training_spec(select_robot_config(robot_config))
     if training_profile is not None:
-        if training_profile == "g1" and disable_lie_down_init:
-            raise ValueError("The Casbot02 g1 training profile uses 30% lie-down resets")
+        if training_profile in ("g1", "g1_release") and disable_lie_down_init:
+            raise ValueError(f"The Casbot02 {training_profile} training profile uses 30% lie-down resets")
+        if training_profile == "g1_release" and agent != "fb":
+            raise ValueError("The G1 hardware release uses the FB agent")
         robot_training = apply_casbot02_profile(robot_training, training_profile)
     evaluations = []
     run_eval_and_prioritization = not smoke and not disable_eval_prioritization
@@ -388,7 +390,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--work-dir", default=None, help="Run directory; defaults to runs/<robot>_<agent>.")
     parser.add_argument("--training-profile", choices=tuple(CASBOT02_PROFILES),
-                        help="Casbot02 comparison: g1 uses 30%% lie-down resets, rp1 uses RP1.3 rewards/DR and 0%%.")
+                        help="Casbot02 FB profiles: g1 (30%% lying), rp1 (0%%), g1_release (hardware release, BF16, 30%%).")
     robot_args = parser.add_mutually_exclusive_group()
     robot_args.add_argument("--robot", choices=tuple(BUILTIN_ROBOTS), help="Select a built-in robot (default: g1).")
     robot_args.add_argument(
@@ -513,8 +515,10 @@ def parse_args() -> argparse.Namespace:
     robot_spec = load_robot_training_spec(args.robot_config)
     if args.training_profile and robot_spec.robot.name != "casbot02":
         parser.error("--training-profile requires Casbot02")
-    if args.training_profile == "g1" and args.disable_lie_down_init:
-        parser.error("--training-profile g1 uses 30% lie-down resets and conflicts with --disable-lie-down-init")
+    if args.training_profile in ("g1", "g1_release") and args.disable_lie_down_init:
+        parser.error(f"--training-profile {args.training_profile} uses 30% lie-down resets and conflicts with --disable-lie-down-init")
+    if args.training_profile == "g1_release" and args.agent != "fb":
+        parser.error("--training-profile g1_release requires --agent fb")
     if args.data_path is None:
         args.data_path = default_robot_data(args.robot_config)
     if args.work_dir is None:

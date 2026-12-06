@@ -3,6 +3,7 @@
 MJLabCore owns task resets and observations; mjlab owns physics and episode counters.
 """
 
+import math
 import os
 import typing as tp
 from pathlib import Path
@@ -347,6 +348,15 @@ def make_mjlab_ufo_env_cfg(
             history_length=int(config.simulator.config.sim.control_decimation),
         ),
     )
+    if config.rewards.set_reward == "pbfm":
+        # Match the published G1 sensor: two separate world-frame contacts per
+        # sole geom, so opposing forces do not cancel before the stumble penalty.
+        sensors += (ContactSensorCfg(
+            name="foot_collision_contacts",
+            primary=ContactMatch(mode="geom", pattern="(left|right)_foot.*_collision", entity="robot"),
+            fields=("force", "normal", "tangent"), reduce="maxforce", num_slots=2,
+            global_frame=True, history_length=int(config.simulator.config.sim.control_decimation),
+        ),)
     if config.rewards.set_reward == "roboparty":
         from .contact import NormalContactSensorCfg
 
@@ -358,15 +368,21 @@ def make_mjlab_ufo_env_cfg(
             enable_corruption=False,
         )
     }
-    actions = {
-        "actions": JointPositionActionCfg(
-            entity_name="robot",
-            actuator_names=dof_names,
-            preserve_order=True,
-            scale=action_scale,
-            use_default_offset=True,
+    action_cfg = dict(
+        entity_name="robot", actuator_names=dof_names, preserve_order=True,
+        scale=action_scale, use_default_offset=True,
+    )
+    if config.domain_rand.get("randomize_torque_rfi", False):
+        from .control_randomization import TorqueRfiActionCfg
+
+        position_action = TorqueRfiActionCfg(
+            **action_cfg,
+            effort_limits=dict(zip(dof_names, bfm_effort_limits, strict=True)),
+            rfi_lim=float(config.domain_rand.rfi_lim),
         )
-    }
+    else:
+        position_action = JointPositionActionCfg(**action_cfg)
+    actions = {"actions": position_action}
     reward_keys = tuple(config.rewards.reward_scales.keys())
     rewards = {key: RewardTermCfg(func=_zero_reward, weight=0.0) for key in reward_keys}
     terminations = {
@@ -404,6 +420,24 @@ def make_mjlab_ufo_env_cfg(
             interval_range_s=tuple(float(x) for x in _to_list(domain_rand.push_interval_s)),
             params={"velocity_range": velocity_range},
         )
+    randomize_link_mass = bool(domain_rand.get("randomize_link_mass", False))
+    pseudo_inertia = bool(domain_rand.get("link_mass_pseudo_inertia", False))
+    mass_bodies = domain_rand.get("link_mass_bodies")
+    mass_body_names = tuple(_to_list(mass_bodies)) if mass_bodies is not None else ".*"
+    if randomize_link_mass and pseudo_inertia:
+        low, high = (float(x) for x in domain_rand.link_mass_range)
+        if not 0 < low <= high or not math.isfinite(high):
+            raise ValueError("link_mass_range requires finite scales with 0 < min <= max")
+        # MJLab scales mass and inertia by exp(2 * alpha) and restores the
+        # nominal COM, so density must be sampled before the COM-offset event.
+        events["random_link_mass"] = EventTermCfg(
+            mode="startup",
+            func=mjlab_dr.pseudo_inertia,
+            params={
+                "asset_cfg": SceneEntityCfg("robot", body_names=mass_body_names),
+                "alpha_range": (0.5 * math.log(low), 0.5 * math.log(high)),
+            },
+        )
     if bool(domain_rand.get("randomize_base_com", False)):
         base_com_range = domain_rand.base_com_range
         base_com_body = domain_rand.get("base_com_body") or config.robot.torso_name
@@ -420,13 +454,12 @@ def make_mjlab_ufo_env_cfg(
                 },
             },
         )
-    if bool(domain_rand.get("randomize_link_mass", False)):
-        mass_bodies = domain_rand.get("link_mass_bodies")
+    if randomize_link_mass and not pseudo_inertia:
         events["random_link_mass"] = EventTermCfg(
             mode="startup",
             func=mass_randomizer,
             params={
-                "asset_cfg": SceneEntityCfg("robot", body_names=tuple(_to_list(mass_bodies)) if mass_bodies is not None else ".*"),
+                "asset_cfg": SceneEntityCfg("robot", body_names=mass_body_names),
                 "operation": "scale",
                 "ranges": tuple(float(x) for x in _to_list(domain_rand.link_mass_range)),
             },
@@ -443,7 +476,7 @@ def make_mjlab_ufo_env_cfg(
         )
     if bool(domain_rand.get("randomize_pd_gain", False)):
         events["random_pd_gain"] = EventTermCfg(
-            mode="startup",
+            mode="reset" if domain_rand.get("pd_gain_reset", False) else "startup",
             func=mjlab_dr.pd_gains,
             params={
                 "asset_cfg": SceneEntityCfg("robot", actuator_names=dof_names),
@@ -553,11 +586,8 @@ def resolve_task_config(env, num_envs):
         for name in task.domain_rand:
             if name.startswith("randomize_") or name == "push_robots":
                 task.domain_rand[name] = False
-    unsupported = [name for name in ("randomize_torque_rfi", "randomize_rfi_lim", "randomize_ctrl_delay")
-                   if task.domain_rand.get(name, False)]
-    if unsupported:
-        raise ValueError(f"Unsupported mjlab domain randomization: {', '.join(unsupported)}. "
-                         "Motor delay is configured separately in training.actuator.")
+    if task.domain_rand.get("randomize_rfi_lim", False):
+        raise ValueError("Unsupported mjlab domain randomization: randomize_rfi_lim. Use a fixed rfi_lim.")
     if env.max_episode_length_s is not None:
         task.max_episode_length_s = env.max_episode_length_s
     if any(task.termination.values()):

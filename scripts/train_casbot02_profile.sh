@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 1 || ( "$1" != "g1" && "$1" != "rp1" ) ]]; then
-  echo "Usage: $0 {g1|rp1}" >&2
+if [[ $# -ne 1 || ( "$1" != "g1" && "$1" != "rp1" && "$1" != "g1_release" ) ]]; then
+  echo "Usage: $0 {g1|rp1|g1_release}" >&2
   exit 2
 fi
 

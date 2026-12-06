@@ -72,9 +72,11 @@ the entire reference motion, and unexpected resets fail evaluation rather than
 entering the metrics. This changes evaluation conditions relative to older runs;
 re-evaluate checkpoints under the same conditions before comparing EMD.
 
-The legacy `randomize_torque_rfi`, `randomize_rfi_lim`, and
-`randomize_ctrl_delay` options are unsupported and rejected when enabled.
-RP1's motor delay remains configured through `training.actuator`.
+`domain_rand.randomize_ctrl_delay` sets a per-episode delay in policy frames.
+`domain_rand.randomize_torque_rfi` adds random joint torques at each physics step
+using the fixed fraction `rfi_lim`. RP1 configures its physics-step motor delay
+through `training.actuator`. Sampling a new RFI amplitude with
+`randomize_rfi_lim` is unsupported.
 
 During multi-GPU training, tracking evaluation runs on every rank. Motion IDs
 are partitioned as `rank, rank + world_size, ...`; with 8 GPUs each rank evaluates
@@ -102,14 +104,30 @@ From the repository root, start the eight-GPU launcher with the desired profile.
 ```bash
 ./scripts/train_casbot02_profile.sh g1    # 30% lie-down resets, runs/casbot02_fb_g1_lie30
 ./scripts/train_casbot02_profile.sh rp1   #  0% lie-down resets, runs/casbot02_fb_rp1_lie0
+./scripts/train_casbot02_profile.sh g1_release  # 30%, BF16, runs/casbot02_fb_g1_release_lie30
 ```
 
-The launcher passes `--robot casbot02 --training-profile g1` or `--training-profile rp1`.
-Both use the Casbot02 motion library, CPU8 nominal servos, seed 4728 and 192M global steps.
+The launcher passes `--robot casbot02 --training-profile <profile>`.
+All three use the Casbot02 motion library, CPU8 nominal servos, seed 4728,
+192M global steps and 2,560,000 replay transitions per GPU. The published
+Unitree G1 run used 5,120,000 transitions per GPU.
 The RP1.3 profile applies its environment and FB reward weights, domain randomization and 0–2 physics-step command delay.
 In this Casbot02 profile, all 27 joints have nominal dry friction of 0.01 N·m. Each environment samples 0.008–0.012 N·m per joint at startup.
 Its rated-speed and rated-torque penalties use [Casbot02 motor ratings](../configs/robots/casbot02_rated_motors.yaml).
-Both use the same Casbot02 solver and observation history. The existing `scripts/train_casbot02_no_lie_down.sh` still selects G1 rewards with 0% lie-down resets.
+All three use the same Casbot02 solver and observation history. The existing
+`scripts/train_casbot02_no_lie_down.sh` selects G1 rewards with 0% lie-down resets.
+
+The [g1_release profile](../configs/profiles/casbot02_g1_release.yaml) uses the
+[hardware checkpoint's original training configuration](https://huggingface.co/xuewang/ufo-g1-policy/blob/da3727034a058eae588a16af142764ee34bdada4/g1_policy/training_config.json).
+Its FB auxiliary weights include body impact −1, foot slip −4 and foot stumble
+−2. The binary undesired-contact weight is zero. For body impact, Casbot02 uses
+its own pelvis, hip and shoulder body-name patterns. The joint gains are sampled
+at reset in [0.75, 1.25] times nominal. Each link's mass and inertia are scaled
+at startup in [0.9, 1.1]. Command delay is 0, 20 or 40 ms at 50 Hz. Torque
+noise is sampled independently at 200 Hz within ±10% of each joint's nominal
+effort limit. FB updates use BF16 autocast with FP32 parameters. The saved UFO
+configuration supplies the switches and weights. The reward formulas and
+randomization timing follow [RoboParty's public P-BFM implementation](https://github.com/Roboparty/P-BFM/tree/6bbee90e3b03cee8d8b5be9548b6eaa311464b3d/pbfm/envs/mjlab).
 
 ## FB Training
 

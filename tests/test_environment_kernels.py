@@ -140,9 +140,11 @@ def test_reward_weighting_keeps_auxiliary_values_unscaled():
         torch.testing.assert_close(aux[key], before[key], atol=0, rtol=0)
 
 
-def test_step_auxiliary_rewards_survive_reset_and_next_step():
+@pytest.mark.parametrize("release_rewards", [False, True])
+def test_step_auxiliary_rewards_survive_reset_and_next_step(release_rewards):
     core = MJLabCore.__new__(MJLabCore)
     core._roboparty_rewards = False
+    core._control_delay = None
     core.num_envs, core.device = 2, "cpu"
     core.config = OmegaConf.create({
         "robot": {"control": {"normalize_action": False, "action_clip_value": 100.0}},
@@ -167,12 +169,26 @@ def test_step_auxiliary_rewards_survive_reset_and_next_step():
     core.gravity_vec = torch.tensor([0.0, 0.0, -1.0]).repeat(2, 1)
     core.forward_vec = torch.tensor([1.0, 0.0, 0.0]).repeat(2, 1)
     core.reward_scales = {"penalty_torques": -0.1}
+    pre_impact_velocity = None
+    if release_rewards:
+        core._pbfm_robot_weight = torch.full((2,), 100.0)
+        core._pbfm_impact_sensor_ids = torch.tensor([1])  # Robot body 2 occupies sensor slot 1.
+        impact_history = torch.zeros(2, 3, 4, 3)
+        impact_history[:, 1, 2, 2] = -30.0
+        core._contact_sensor = SimpleNamespace(data=SimpleNamespace(force_history=impact_history))
+        sole_history = torch.zeros(2, 4, 4, 3)
+        sole_history[:, 2, 3, 0] = 70.0
+        core._pbfm_sole_sensor = SimpleNamespace(data=SimpleNamespace(force_history=sole_history))
+        core.body_vel[:, 2, 2] = -1.0
+        pre_impact_velocity = core.body_vel[:, core.penalised_contact_indices]
+        core.reward_scales.update(penalty_body_impact=-1.0, feet_stumble=-2.0)
     core.reward_penalty_reward_names = set()
     core.use_reward_penalty_curriculum = False
     core.reward_penalty_scale = 1.0
     core.last_episode_length_buf = torch.zeros(2, dtype=torch.long)
-    core._refresh_state = lambda: None
-    core._mjlab_action_input = lambda: core.actions
+    # The collision reverses the body's vertical velocity across the physics step.
+    core._refresh_state = lambda: core.body_vel[:, 2, 2].fill_(1.0)
+    core._mjlab_action_input = lambda commands: commands
     core._update_average_episode_length = lambda ids: None
     core._update_reward_penalty_curriculum = lambda: None
     core._update_obs_noise_curriculum = lambda: None
@@ -187,9 +203,14 @@ def test_step_auxiliary_rewards_survive_reset_and_next_step():
                 getattr(core, name)[env_ids] = 0.0
 
     core.reset_idx = reset
-    expected_reward, expected_aux = core._compute_reward()
+    expected_reward, expected_aux = core._compute_reward(pre_impact_velocity=pre_impact_velocity)
     expected_aux = {name: value.detach().clone() for name, value in expected_aux.items()}
     _, reward, reset_mask, info = core.step(torch.zeros_like(core.actions))
+    if release_rewards:
+        torch.testing.assert_close(info["aux_rewards"]["penalty_body_impact"], torch.full((2,), 0.25))
+        torch.testing.assert_close(info["aux_rewards"]["feet_stumble"], torch.full((2,), 0.5))
+    else:
+        assert {"penalty_body_impact", "feet_stumble"}.isdisjoint(info["aux_rewards"])
     assert reset_mask.tolist() == [True, False]
     core.reset_finished(reset_mask.nonzero(as_tuple=False).flatten())
     assert torch.count_nonzero(core.torques[0]) == 0

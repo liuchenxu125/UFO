@@ -24,6 +24,8 @@ from .rewards import (
     compute_aux_rewards,
     compute_com_angular_momentum,
     compute_roboparty_aux_rewards,
+    pbfm_body_impact,
+    pbfm_feet_stumble,
 )
 
 
@@ -34,6 +36,8 @@ class MJLabCore:
     it calls the public mjlab reset, writes the sampled motion state, clears
     UFO action/history state, and refreshes the ordered observation snapshot.
     """
+
+    _pbfm_robot_weight: torch.Tensor | None = None
 
     @property
     def episode_length_buf(self):
@@ -111,6 +115,11 @@ class MJLabCore:
 
         self.actions = torch.zeros(self.num_envs, self.num_dof, device=self.device)
         self.last_actions = torch.zeros_like(self.actions)
+        self._control_delay = None
+        if task_config.domain_rand.get("randomize_ctrl_delay", False):
+            from .control_randomization import PolicyActionDelay
+
+            self._control_delay = PolicyActionDelay(task_config.domain_rand.ctrl_delay_step_range, self.actions)
         self.torques = torch.zeros_like(self.actions)
         self._roboparty_rewards = task_config.rewards.set_reward == "roboparty"
         if self._roboparty_rewards:
@@ -135,6 +144,16 @@ class MJLabCore:
         for pattern in _to_list(task_config.robot.penalize_contacts_on):
             penalized.extend([i for i, name in enumerate(self.body_names) if pattern in name])
         self.penalised_contact_indices = torch.tensor(sorted(set(penalized)), device=self.device, dtype=torch.long)
+        if task_config.rewards.set_reward == "pbfm":
+            if not penalized:
+                raise ValueError("P-BFM body impact requires matching robot.undesired_contact_bodies")
+            self._pbfm_impact_sensor_ids = torch.tensor(
+                [contact_ids[i] for i in sorted(set(penalized))], device=self.device, dtype=torch.long
+            )
+            self._pbfm_sole_sensor = mjlab_env.scene.sensors["foot_collision_contacts"]
+            scene_body_ids = self.robot.indexing.body_ids[self._body_ids]
+            mass = mjlab_env.sim.model.body_mass[..., scene_body_ids].sum(dim=-1)
+            self._pbfm_robot_weight = mass * float(np.linalg.norm(mjlab_env.sim.mj_model.opt.gravity))
         self.left_ankle_dof_indices = torch.tensor(
             [self.dof_names.index(n) for n in task_config.robot.left_ankle_dof_names], device=self.device
         )
@@ -364,7 +383,7 @@ class MJLabCore:
             include_history_actor=include_history_actor,
         )
 
-    def _compute_reward(self, reset_mask=None) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    def _compute_reward(self, reset_mask=None, *, pre_impact_velocity=None) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         if self._roboparty_rewards:
             if reset_mask is None:
                 reset_mask = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
@@ -409,7 +428,16 @@ class MJLabCore:
                 forward_vec=self.forward_vec,
                 base_quat=self.base_quat,
                 reward_limits=self.config.rewards.reward_limit,
+                pbfm_robot_weight=self._pbfm_robot_weight,
             )
+            if self._pbfm_robot_weight is not None:
+                if pre_impact_velocity is None:
+                    raise ValueError("P-BFM body impact requires the body velocities from before the physics step")
+                # Use mjlab's raw body -> contact force for incoming speed.
+                # self.contact_forces uses the opposite sign (force on the body).
+                impact_history = self._contact_sensor.data.force_history[:, self._pbfm_impact_sensor_ids]
+                aux["penalty_body_impact"] = pbfm_body_impact(impact_history, pre_impact_velocity, self._pbfm_robot_weight)
+                aux["feet_stumble"] = pbfm_feet_stumble(self._pbfm_sole_sensor.data.force_history)
         reward = combine_rewards(
             aux,
             self.reward_scales,
@@ -428,21 +456,24 @@ class MJLabCore:
             )
         return torch.clamp(actions, -float(self.config.robot.control.action_clip_value), float(self.config.robot.control.action_clip_value))
 
-    def _mjlab_action_input(self) -> torch.Tensor:
+    def _mjlab_action_input(self, commands: torch.Tensor | None = None) -> torch.Tensor:
         action_indices = self._action_term_dof_indices
-        return self.actions[:, action_indices] + self.default_dof_pos_offset[:, action_indices] / torch.clamp(
+        commands = self.actions if commands is None else commands
+        return commands[:, action_indices] + self.default_dof_pos_offset[:, action_indices] / torch.clamp(
             self.action_target_scale[:, action_indices], min=1.0e-6
         )
 
     def step(self, actions: torch.Tensor):
         actions = actions.to(self.device, dtype=torch.float32)
+        pre_impact_velocity = self.body_vel[:, self.penalised_contact_indices] if self._pbfm_robot_weight is not None else None
         self.last_actions[:] = self.actions
         self.actions[:] = self._normalized_action(actions)
-        mjlab_actions = self._mjlab_action_input()
+        commands = self.actions if self._control_delay is None else self._control_delay.push(self.actions)
+        mjlab_actions = self._mjlab_action_input(commands)
         _, _, terminated, time_outs, _ = self.mjlab_env.step(mjlab_actions)
         self._refresh_state()
         reset = torch.logical_or(terminated.bool(), time_outs.bool())
-        reward, aux = self._compute_reward(reset if self._roboparty_rewards else None)
+        reward, aux = self._compute_reward(reset if self._roboparty_rewards else None, pre_impact_velocity=pre_impact_velocity)
         aux_snapshot = {k: v.detach() for k, v in aux.items()}
         # The vector adapter captures the successor before resetting finished lanes.
         return None, reward, reset, {"time_outs": time_outs.bool().clone(), "aux_rewards": aux_snapshot}
@@ -524,6 +555,8 @@ class MJLabCore:
         self.mjlab_env.sim.forward()
         self.actions[env_ids] = 0.0
         self.last_actions[env_ids] = 0.0
+        if self._control_delay is not None:
+            self._control_delay.reset(env_ids)
         self.history_handler.reset(env_ids)
         if self._roboparty_rewards:
             self._reward_history.reset(env_ids)

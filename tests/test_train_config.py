@@ -335,8 +335,8 @@ if __name__ == "__main__":
     unittest.main()
 
 
-@pytest.mark.parametrize("flag", ["randomize_torque_rfi", "randomize_rfi_lim", "randomize_ctrl_delay"])
-def test_unsupported_domain_randomization_is_rejected(flag):
+def test_unsupported_rfi_amplitude_randomization_is_rejected():
+    flag = "randomize_rfi_lim"
     from ufo.tools.robot_config import load_robot_training_spec
     spec = load_robot_training_spec("configs/robots/g1_29dof.yaml")
     cfg = MJLabEnvConfig(motion_data_path="unused", robot_training=spec.to_env_dict(),

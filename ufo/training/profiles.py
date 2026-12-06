@@ -6,8 +6,7 @@ from omegaconf import OmegaConf
 
 from ufo.tools.robot_config import RobotTrainingSpec, builtin_robot_config, casbot02_rp1_actuator
 
-
-CASBOT02_PROFILES = {"g1": "g1_lie30", "rp1": "rp1_lie0"}
+CASBOT02_PROFILES = {"g1": "g1_lie30", "rp1": "rp1_lie0", "g1_release": "g1_release_lie30"}
 
 
 def apply_casbot02_profile(robot: RobotTrainingSpec, profile: str) -> RobotTrainingSpec:
@@ -15,6 +14,16 @@ def apply_casbot02_profile(robot: RobotTrainingSpec, profile: str) -> RobotTrain
         raise ValueError(f"Unsupported training profile {profile!r} for robot {robot.robot.name!r}")
     if profile == "g1":
         return replace(robot, task_overrides={**robot.task_overrides, "lie_down_init": True, "lie_down_init_prob": 0.3})
+    if profile == "g1_release":
+        path = builtin_robot_config("casbot02").parents[1] / "profiles" / "casbot02_g1_release.yaml"
+        release = OmegaConf.load(path)
+        task = OmegaConf.merge(robot.task_overrides, release.task_overrides)
+        fb = OmegaConf.merge(robot.fb_agent_overrides, release.fb_agent_overrides)
+        return replace(
+            robot,
+            task_overrides=OmegaConf.to_container(task, resolve=True),
+            fb_agent_overrides=OmegaConf.to_container(fb, resolve=True),
+        )
 
     rp1 = OmegaConf.to_container(OmegaConf.load(builtin_robot_config("rp1")).training, resolve=True)
     rp1_task = rp1["task_overrides"]

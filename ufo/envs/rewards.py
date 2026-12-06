@@ -3,8 +3,43 @@
 import math
 
 import torch
+from torch.nn import functional as F
 
 from ufo.math import my_quat_rotate, quat_rotate_inverse, quaternion_to_matrix, wrap_to_pi
+
+
+# G1 contact formulas from Roboparty/P-BFM at 6bbee90, pbfm/envs/mjlab/aux_rewards.py.
+def pbfm_body_impact(force_history: torch.Tensor, pre_body_vel: torch.Tensor, robot_weight: torch.Tensor) -> torch.Tensor:
+    """P-BFM G1 impact severity on the configured pelvis, hip and shoulder links.
+
+    Forces are world-frame vectors pointing from the body into its contact partner,
+    with shape [env, body, physics substep, xyz]. Velocities precede the policy step.
+    """
+    magnitude = force_history.norm(dim=-1)
+    peak = magnitude.argmax(dim=2, keepdim=True)
+    peak_force = force_history.gather(2, peak.unsqueeze(-1).expand(-1, -1, -1, 3)).squeeze(2)
+    peak_magnitude = magnitude.gather(2, peak).squeeze(2)
+    force_direction = peak_force / (peak_magnitude.unsqueeze(-1) + 1e-6)
+    incoming_speed = (pre_body_vel * force_direction).sum(dim=-1).clamp(0.0, 2.0)
+    overload = (peak_magnitude / robot_weight.reshape(-1, 1).clamp_min(1e-6) - 0.05).relu()
+    severity = F.smooth_l1_loss(overload, torch.zeros_like(overload), beta=0.25, reduction="none")
+    return (severity * (1.0 + incoming_speed.square())).sum(dim=1).clamp(max=4.0)
+
+
+def pbfm_foot_slippage(foot_force: torch.Tensor, foot_velocity: torch.Tensor, robot_weight: torch.Tensor) -> torch.Tensor:
+    """Sum tangential foot speeds for feet loaded above 5% of this robot's weight."""
+    magnitude = foot_force.norm(dim=-1)
+    direction = foot_force / (magnitude.unsqueeze(-1) + 1e-6)
+    tangent_velocity = foot_velocity - (foot_velocity * direction).sum(dim=-1, keepdim=True) * direction
+    loaded = magnitude / robot_weight.reshape(-1, 1).clamp_min(1e-6) > 0.05
+    return (tangent_velocity.norm(dim=-1) * loaded).sum(dim=1)
+
+
+def pbfm_feet_stumble(sole_force_history: torch.Tensor) -> torch.Tensor:
+    """Worst horizontal-dominant sole contact across both feet, contact slots and substeps."""
+    horizontal = sole_force_history[..., :2].norm(dim=-1)
+    vertical = sole_force_history[..., 2].abs()
+    return ((horizontal - vertical - 20.0) / 100.0).clamp(0.0, 1.0).amax(dim=(1, 2))
 
 
 def compute_aux_rewards(
@@ -28,6 +63,7 @@ def compute_aux_rewards(
     forward_vec: torch.Tensor,
     base_quat: torch.Tensor,
     reward_limits,
+    pbfm_robot_weight: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
     aux: dict[str, torch.Tensor] = {}
     contact = contact_forces
@@ -56,8 +92,11 @@ def compute_aux_rewards(
         torch.sum(torch.square(left_gravity[:, :2]), dim=1).sqrt() * foot_contact[:, 0]
         + torch.sum(torch.square(right_gravity[:, :2]), dim=1).sqrt() * foot_contact[:, 1]
     )
-    foot_vel = body_vel[:, feet_indices, :2]
-    aux["penalty_slippage"] = torch.sum(torch.norm(foot_vel, dim=-1) * (torch.norm(contact[:, feet_indices, :], dim=-1) > 1.0), dim=1)
+    if pbfm_robot_weight is None:
+        foot_vel = body_vel[:, feet_indices, :2]
+        aux["penalty_slippage"] = torch.sum(torch.norm(foot_vel, dim=-1) * (torch.norm(contact[:, feet_indices, :], dim=-1) > 1.0), dim=1)
+    else:
+        aux["penalty_slippage"] = pbfm_foot_slippage(contact[:, feet_indices], body_vel[:, feet_indices], pbfm_robot_weight)
     forward_left = my_quat_rotate(left_quat, forward_vec)
     forward_right = my_quat_rotate(right_quat, forward_vec)
     root_forward = my_quat_rotate(base_quat, forward_vec)

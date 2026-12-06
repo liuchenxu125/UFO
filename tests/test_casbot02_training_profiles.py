@@ -21,6 +21,7 @@ def _config(robot="casbot02", profile=None):
 @pytest.mark.parametrize(("profile", "work_dir"), [
     ("g1", "runs/casbot02_fb_g1_lie30"),
     ("rp1", "runs/casbot02_fb_rp1_lie0"),
+    ("g1_release", "runs/casbot02_fb_g1_release_lie30"),
 ])
 def test_registered_runs_select_separate_directories(monkeypatch, profile, work_dir):
     monkeypatch.setattr(sys, "argv", ["train", "--robot", "casbot02", "--training-profile", profile])
@@ -41,12 +42,47 @@ def test_g1_profile_matches_existing_casbot02_training():
     assert all(motor["friction"] == 0.0 for motor in motors.values())
 
 
-def test_cannot_resume_other_profiles_checkpoint(tmp_path, monkeypatch):
+def test_g1_release_uses_published_fb_weights_and_casbot02_motors():
+    base = _config(profile="g1")
+    release = _config(profile="g1_release")
+    assert release.env.mjcf_path == base.env.mjcf_path
+    assert release.env.motion_data_path == base.env.motion_data_path
+    assert release.env.robot_training == base.env.robot_training
+    assert release.agent.model == base.agent.model
+    assert release.agent.train == base.agent.train.model_copy(update={"use_bf16_amp": True})
+    assert release.tags["training_profile"] == "g1_release"
+    assert release.agent.aux_rewards == [
+        "penalty_torques", "penalty_action_rate", "limits_dof_pos", "limits_torque",
+        "penalty_body_impact", "penalty_feet_ori", "penalty_ankle_roll", "penalty_slippage", "feet_stumble",
+    ]
+    assert release.agent.aux_rewards_scaling == {
+        **base.agent.aux_rewards_scaling, "penalty_slippage": -4.0,
+        "penalty_undesired_contact": 0.0, "penalty_body_impact": -1.0, "feet_stumble": -2.0,
+    }
+    task = resolve_task_config(release.env, 2)
+    assert task.rewards.set_reward == "pbfm"
+    assert task.rewards.reward_scales.penalty_body_impact == -1.0
+    assert task.rewards.reward_scales.feet_stumble == -2.0
+    assert task.rewards.reward_scales.penalty_slippage == -4.0
+    assert task.rewards.reward_scales.penalty_undesired_contact == 0.0
+    assert set(task.rewards.reward_penalty_reward_names) == set(release.agent.aux_rewards)
+    assert task.lie_down_init and task.lie_down_init_prob == 0.3
+    dr = task.domain_rand
+    assert dr.base_com_body == "waist_yaw_link"
+    assert dr.link_mass_pseudo_inertia and dr.link_mass_range == [0.9, 1.1]
+    assert dr.randomize_pd_gain and dr.pd_gain_reset
+    assert dr.kp_range == dr.kd_range == [0.75, 1.25]
+    assert dr.randomize_torque_rfi and dr.rfi_lim == 0.1 and not dr.randomize_rfi_lim
+    assert dr.randomize_ctrl_delay and dr.ctrl_delay_step_range == [0, 2]
+
+
+@pytest.mark.parametrize(("saved", "requested"), [("g1", "rp1"), ("g1", "g1_release"), ("rp1", "g1_release")])
+def test_cannot_resume_other_profiles_checkpoint(tmp_path, monkeypatch, saved, requested):
     data = tmp_path / "motions.pkl"
     data.touch()
-    (tmp_path / "config.json").write_text(json.dumps({"tags": {"training_profile": "g1"}}))
+    (tmp_path / "config.json").write_text(json.dumps({"tags": {"training_profile": saved}}))
     monkeypatch.setattr(sys, "argv", [
-        "train", "--robot", "casbot02", "--training-profile", "rp1",
+        "train", "--robot", "casbot02", "--training-profile", requested,
         "--data-path", str(data), "--work-dir", str(tmp_path),
     ])
     monkeypatch.setattr("ufo.train.run_train", lambda *_: pytest.fail("mixed training profiles"))
