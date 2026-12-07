@@ -110,8 +110,8 @@ def build_mjlab_config(
     if training_profile is not None:
         if training_profile in ("g1", "g1_release") and disable_lie_down_init:
             raise ValueError(f"The Casbot02 {training_profile} training profile uses 30% lie-down resets")
-        if training_profile == "g1_release" and agent != "fb":
-            raise ValueError("The G1 hardware release uses the FB agent")
+        if training_profile in ("g1_release", "rpo") and agent != "fb":
+            raise ValueError(f"--training-profile {training_profile} requires --agent fb")
         robot_training = apply_casbot02_profile(robot_training, training_profile)
     evaluations = []
     run_eval_and_prioritization = not smoke and not disable_eval_prioritization
@@ -390,7 +390,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--work-dir", default=None, help="Run directory; defaults to runs/<robot>_<agent>.")
     parser.add_argument("--training-profile", choices=tuple(CASBOT02_PROFILES),
-                        help="Casbot02 FB profiles: g1 (30%% lying), rp1 (0%%), g1_release (hardware release, BF16, 30%%).")
+                        help="Casbot02 profiles: g1 (30%% lying), rp1 (0%%), g1_release (FB, BF16, 30%%), rpo (FB, BF16, 0%%).")
     robot_args = parser.add_mutually_exclusive_group()
     robot_args.add_argument("--robot", choices=tuple(BUILTIN_ROBOTS), help="Select a built-in robot (default: g1).")
     robot_args.add_argument(
@@ -517,8 +517,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--training-profile requires Casbot02")
     if args.training_profile in ("g1", "g1_release") and args.disable_lie_down_init:
         parser.error(f"--training-profile {args.training_profile} uses 30% lie-down resets and conflicts with --disable-lie-down-init")
-    if args.training_profile == "g1_release" and args.agent != "fb":
-        parser.error("--training-profile g1_release requires --agent fb")
+    if args.training_profile in ("g1_release", "rpo") and args.agent != "fb":
+        parser.error(f"--training-profile {args.training_profile} requires --agent fb")
     if args.data_path is None:
         args.data_path = default_robot_data(args.robot_config)
     if args.work_dir is None:
@@ -527,6 +527,8 @@ def parse_args() -> argparse.Namespace:
         if args.training_profile:
             suffix = f"_{CASBOT02_PROFILES[args.training_profile]}"
         args.work_dir = f"runs/{robot_name}_{args.agent}{suffix}"
+    if args.training_profile:
+        robot_spec = apply_casbot02_profile(robot_spec, args.training_profile)
     baseline = robot_spec.train_overrides
     allowed = {"seed", "num_env_steps", "checkpoint_every_steps", "eval_every_steps", "eval_at_start", "log_every_steps", "prioritization_scale"}
     if set(baseline) - allowed:

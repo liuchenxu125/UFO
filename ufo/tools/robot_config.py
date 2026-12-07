@@ -314,11 +314,13 @@ class RobotTrainingSpec:
     motion_extensions: list[dict[str, Any]] = dataclass_field(default_factory=list)
     fb_agent_overrides: dict[str, Any] = dataclass_field(default_factory=dict)
     train_overrides: dict[str, Any] = dataclass_field(default_factory=dict)
+    collision_material: dict[str, Any] | None = None
 
     def to_env_dict(self) -> dict[str, Any]:
         robot = self.robot
         return {
             "config_path": str(self.config_path),
+            **({"collision_material": deepcopy(self.collision_material)} if self.collision_material is not None else {}),
             "motion_extensions": self.motion_extensions,
             "robot": {
                 "name": robot.name,
@@ -523,8 +525,8 @@ def builtin_robot_config(name: str) -> Path:
     return Path(__file__).resolve().parents[2] / BUILTIN_ROBOTS[name][0]
 
 
-def casbot02_rp1_actuator(spec: RobotTrainingSpec, rp1_actuator: dict[str, Any]) -> dict[str, Any]:
-    """Apply the Casbot02 RP1 profile's dry friction, rating thresholds and command delay."""
+def _casbot02_rated_actuator(spec: RobotTrainingSpec) -> dict[str, Any]:
+    """Attach the ENCOS output-shaft ratings to a copy of the Casbot02 motors."""
     ratings = OmegaConf.load(builtin_robot_config("casbot02").with_name("casbot02_rated_motors.yaml"))
     names = spec.robot.control_joint_names
     if set(ratings) != set(names):
@@ -536,9 +538,40 @@ def casbot02_rp1_actuator(spec: RobotTrainingSpec, rp1_actuator: dict[str, Any])
         speed = float(ratings[name].rated_speed_rpm) * (math.tau / 60.0)
         if not (0 < effort <= motor["effort_limit"] and 0 < speed <= motor["velocity_limit"]):
             raise ValueError(f"Invalid Casbot02 output-shaft ratings for {name}")
-        motor.update(friction=0.01, rated_effort=effort, rated_velocity=speed)
+        motor.update(rated_effort=effort, rated_velocity=speed)
+    return actuator
+
+
+def casbot02_rp1_actuator(spec: RobotTrainingSpec, rp1_actuator: dict[str, Any]) -> dict[str, Any]:
+    """Apply the Casbot02 RP1 profile's dry friction, rating thresholds and command delay."""
+    actuator = _casbot02_rated_actuator(spec)
+    for motor in actuator["joints"].values():
+        motor["friction"] = 0.01
     for key in ("min_delay", "max_delay"):
         actuator[key] = rp1_actuator[key]
+    return actuator
+
+
+def casbot02_rpo_actuator(spec: RobotTrainingSpec, rpo_actuator: dict[str, Any]) -> dict[str, Any]:
+    """Map RPO's DC motor law, delay and regional friction onto the ENCOS motors."""
+    actuator = _casbot02_rated_actuator(spec)
+    for key in ("model", "min_delay", "max_delay"):
+        actuator[key] = rpo_actuator[key]
+    ankles = set(spec.left_ankle_dof_names + spec.right_ankle_dof_names)
+    for name, motor in actuator["joints"].items():
+        if name in ankles:
+            reference = "left_ankle_pitch_joint"
+        elif name.startswith("upper_"):
+            reference = "left_arm_pitch_joint"
+        else:
+            reference = "left_thigh_pitch_joint"
+        reference_motor = rpo_actuator["joints"][reference]
+        for key in ("friction", "viscous_friction"):
+            motor[key] = reference_motor[key]
+        # RPO holds peak torque up to rated speed; use Casbot02's output-shaft rating.
+        if motor["rated_velocity"] >= motor["velocity_limit"]:
+            raise ValueError(f"RPO motor curve requires rated speed below maximum speed for {name}")
+        motor["keep_velocity"] = motor["rated_velocity"]
     return actuator
 
 

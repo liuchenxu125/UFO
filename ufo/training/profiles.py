@@ -4,9 +4,9 @@ from dataclasses import replace
 
 from omegaconf import OmegaConf
 
-from ufo.tools.robot_config import RobotTrainingSpec, builtin_robot_config, casbot02_rp1_actuator
+from ufo.tools.robot_config import RobotTrainingSpec, builtin_robot_config, casbot02_rp1_actuator, casbot02_rpo_actuator
 
-CASBOT02_PROFILES = {"g1": "g1_lie30", "rp1": "rp1_lie0", "g1_release": "g1_release_lie30"}
+CASBOT02_PROFILES = {"g1": "g1_lie30", "rp1": "rp1_lie0", "g1_release": "g1_release_lie30", "rpo": "rpo_lie0"}
 
 
 def apply_casbot02_profile(robot: RobotTrainingSpec, profile: str) -> RobotTrainingSpec:
@@ -23,6 +23,27 @@ def apply_casbot02_profile(robot: RobotTrainingSpec, profile: str) -> RobotTrain
             robot,
             task_overrides=OmegaConf.to_container(task, resolve=True),
             fb_agent_overrides=OmegaConf.to_container(fb, resolve=True),
+        )
+
+    if profile == "rpo":
+        rpo = OmegaConf.to_container(OmegaConf.load(builtin_robot_config("rpo")).training, resolve=True)
+        # RPO randomizes its torso; Casbot02's corresponding link is above the waist.
+        task = {**rpo["task_overrides"], "lie_down_init": False, "lie_down_init_prob": 0.0}
+        task["domain_rand"]["base_com_body"] = robot.torso_name
+        control = rpo["control"]
+        return replace(
+            robot,
+            task_overrides=task,
+            fb_agent_overrides=rpo["fb_agent_overrides"],
+            train_overrides=rpo["train_overrides"],
+            action_scale=control["action_scale"],
+            action_rescale=control["action_rescale"],
+            action_clip_value=control["action_clip_value"],
+            normalize_action_to=control["normalize_action_to"],
+            actuator=casbot02_rpo_actuator(robot, rpo["actuator"]),
+            # Contact material from rpo_23dof.xml; keep the Casbot02 collision shapes.
+            collision_material={"condim": 4, "contype": 1, "conaffinity": 1,
+                                "friction": [1.0, 0.005, 0.0001], "solref": [0.02, 1.0]},
         )
 
     rp1 = OmegaConf.to_container(OmegaConf.load(builtin_robot_config("rp1")).training, resolve=True)

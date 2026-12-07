@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 from mjlab.entity import Entity
 
+from ufo.envs.actuators import RoboPartyActuatorCfg
 from ufo.envs.config import make_mjlab_ufo_env_cfg, resolve_task_config
 from ufo.tools.robot_config import builtin_robot_config
 from ufo.train import build_mjlab_config, launch, parse_args
@@ -22,6 +23,7 @@ def _config(robot="casbot02", profile=None):
     ("g1", "runs/casbot02_fb_g1_lie30"),
     ("rp1", "runs/casbot02_fb_rp1_lie0"),
     ("g1_release", "runs/casbot02_fb_g1_release_lie30"),
+    ("rpo", "runs/casbot02_fb_rpo_lie0"),
 ])
 def test_registered_runs_select_separate_directories(monkeypatch, profile, work_dir):
     monkeypatch.setattr(sys, "argv", ["train", "--robot", "casbot02", "--training-profile", profile])
@@ -76,7 +78,10 @@ def test_g1_release_uses_published_fb_weights_and_casbot02_motors():
     assert dr.randomize_ctrl_delay and dr.ctrl_delay_step_range == [0, 2]
 
 
-@pytest.mark.parametrize(("saved", "requested"), [("g1", "rp1"), ("g1", "g1_release"), ("rp1", "g1_release")])
+@pytest.mark.parametrize(("saved", "requested"), [
+    ("g1", "rp1"), ("g1", "g1_release"), ("rp1", "g1_release"),
+    ("rp1", "rpo"), ("rpo", "g1_release"),
+])
 def test_cannot_resume_other_profiles_checkpoint(tmp_path, monkeypatch, saved, requested):
     data = tmp_path / "motions.pkl"
     data.touch()
@@ -153,3 +158,68 @@ def test_rp1_profile_maps_rewards_randomization_and_preserves_casbot02_actuators
     assert dry_friction.params["ranges"] == (0.8, 1.2)
     assert events["random_joint_armature"].params["ranges"] == (0.8, 1.2)
     assert events["random_geom_friction"].params["ranges"] == (0.3, 1.6)
+
+
+def test_casbot02_rpo_uses_official_schedule_unless_overridden(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["train", "--training-profile", "rpo"])
+    args = parse_args()
+    assert args.robot_config == builtin_robot_config("casbot02")
+    assert args.data_path.endswith("ufo/data/casbot02_motion.pkl")
+    assert (args.seed, args.num_env_steps, args.checkpoint_every_steps) == (52, 768_000_000, 16_384_000)
+    assert args.buffer_size == 5_120_000
+    monkeypatch.setattr(sys, "argv", ["train", "--training-profile", "rpo", "--seed", "9",
+                                      "--num-env-steps", "8192", "--checkpoint-every-steps", "2048"])
+    args = parse_args()
+    assert (args.seed, args.num_env_steps, args.checkpoint_every_steps) == (9, 8192, 2048)
+
+
+def test_casbot02_rpo_matches_official_fb_task_and_randomization():
+    cfg = _config(profile="rpo")
+    ref = _config(robot="rpo")
+    task, official = (resolve_task_config(c.env, 2) for c in (cfg, ref))
+    assert cfg.agent == ref.agent
+    assert len(cfg.agent.aux_rewards) == 13
+    for key in ("prioritization_scale", "eval_every_steps", "log_every_steps", "eval_at_start"):
+        assert getattr(cfg, key) == getattr(ref, key)
+    assert task.rewards == official.rewards
+    assert task.obs.history_oldest_first and task.obs.noise_scales == official.obs.noise_scales
+    assert not task.lie_down_init and task.lie_down_init_prob == 0
+    assert task.domain_rand.base_com_body == task.robot.torso_name == "waist_yaw_link"
+    assert {**task.domain_rand, "base_com_body": None} == dict(official.domain_rand)
+    assert cfg.env.motion_data_path == _config().env.motion_data_path
+
+
+def test_casbot02_rpo_compiles_rpo_contacts_and_encos_motors_from_snapshot():
+    env = _config(profile="rpo").env
+    env = type(env).model_validate_json(env.model_dump_json())
+    task = resolve_task_config(env, 2)
+    scene = make_mjlab_ufo_env_cfg(task, num_envs=2, seed=52, mjcf_path=env.mjcf_path,
+                                   auto_reset=False, robot_training=env.robot_training)
+    base = _config().env.robot_training
+    for field in ("robot", "stiffness", "damping", "effort_limits", "velocity_limits", "default_joint_angles"):
+        assert env.robot_training[field] == base[field]
+    assert (task.robot.control.action_rescale, task.robot.control.normalize_action_to,
+            task.robot.control.action_clip_value) == (False, 8., 8.)
+    assert set(scene.actions["actions"].scale.values()) == {0.4}
+    assert scene.sim.mujoco.iterations == 100
+    assert scene.events["random_base_mass"].params["asset_cfg"].body_names == ("waist_yaw_link",)
+    assert scene.events["random_joint_friction"].params["ranges"] == (0.8, 1.2)
+    robot = Entity(scene.scene.entities["robot"])
+    model = robot.spec.compile()
+    actuators = scene.scene.entities["robot"].articulation.actuators
+    assert all(isinstance(a, RoboPartyActuatorCfg) and (a.delay_min_lag, a.delay_max_lag) == (0, 4) for a in actuators)
+    assert model.nu == len(actuators) == 27
+    motors = env.robot_training["actuator"]["joints"]
+    ankles = set(task.robot.left_ankle_dof_names + task.robot.right_ankle_dof_names)
+    for name in task.robot.dof_names:
+        dof = model.joint(name).dofadr.item()
+        motor = motors[name]
+        assert model.dof_armature[dof] == pytest.approx(base["actuator"]["joints"][name]["armature"])
+        assert model.dof_frictionloss[dof] == pytest.approx(0.05 if name in ankles else 0.01)
+        assert model.dof_damping[dof] == pytest.approx(0.01 if name in ankles or name.startswith("upper_") else 0.02)
+        assert 0 < motor["keep_velocity"] == motor["rated_velocity"] < motor["velocity_limit"]
+    collision = (model.geom_contype != 0) | (model.geom_conaffinity != 0)
+    assert collision.sum() == 19
+    assert np.all(model.geom_condim[collision] == 4) and np.all(model.geom_priority[collision] == 1)
+    np.testing.assert_allclose(model.geom_friction[collision], np.tile([1., .005, .0001], (19, 1)))
+    np.testing.assert_allclose(model.geom_solref[collision], np.tile([.02, 1.], (19, 1)))

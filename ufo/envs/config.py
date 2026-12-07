@@ -117,6 +117,8 @@ def _patch_ufo_robot_config(config, robot_training: dict[str, Any] | None) -> No
     config.robot.asset.asset_root = str(xml_path.parent)
     config.robot.asset.assetFileName = xml_path.name
     config.robot.asset.xml_file = str(xml_path)
+    if robot_training.get("collision_material") is not None:
+        config.robot.asset.collision_material = robot_training["collision_material"]
 
     if config.robot.get("motion") is None:
         config.robot.motion = OmegaConf.create({})
@@ -242,11 +244,19 @@ def make_mjlab_ufo_env_cfg(
         # MJLab builds each robot's configured actuators over the XML skeleton.
         for actuator in list(spec.actuators):
             spec.delete(actuator)
-        if config.rewards.set_reward == "roboparty":
-            # Floor friction is 1 in the source's multiply rule; preserve robot samples below 1.
-            for geom in spec.geoms:
-                if geom.contype or geom.conaffinity:
-                    geom.priority = 1
+        material = config.robot.asset.get("collision_material")
+        for geom in spec.geoms:
+            if not (geom.contype or geom.conaffinity):
+                continue
+            if material is not None:
+                geom.condim = material.condim
+                geom.contype = material.contype
+                geom.conaffinity = material.conaffinity
+                geom.friction = list(material.friction)
+                geom.solref = list(material.solref)
+            if config.rewards.set_reward == "roboparty":
+                # Floor friction is 1 in the source's multiply rule; preserve robot samples below 1.
+                geom.priority = 1
         return spec
 
     stiffness = _to_float_dict(config.robot.control.stiffness)

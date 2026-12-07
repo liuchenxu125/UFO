@@ -105,16 +105,18 @@ From the repository root, start the eight-GPU launcher with the desired profile.
 ./scripts/train_casbot02_profile.sh g1    # 30% lie-down resets, runs/casbot02_fb_g1_lie30
 ./scripts/train_casbot02_profile.sh rp1   #  0% lie-down resets, runs/casbot02_fb_rp1_lie0
 ./scripts/train_casbot02_profile.sh g1_release  # 30%, BF16, runs/casbot02_fb_g1_release_lie30
+./scripts/train_casbot02_profile.sh rpo   #  0% lie-down resets, runs/casbot02_fb_rpo_lie0
 ```
 
 The launcher passes `--robot casbot02 --training-profile <profile>`.
-All three use the Casbot02 motion library, CPU8 nominal servos, seed 4728,
+All four use the Casbot02 motion library and CPU8 nominal joint gains.
+The G1, RP1 and G1 release comparison launchers use seed 4728,
 192M global steps and 2,560,000 replay transitions per GPU. The published
 Unitree G1 run used 5,120,000 transitions per GPU.
 The RP1.3 profile applies its environment and FB reward weights, domain randomization and 0–2 physics-step command delay.
 In this Casbot02 profile, all 27 joints have nominal dry friction of 0.01 N·m. Each environment samples 0.008–0.012 N·m per joint at startup.
 Its rated-speed and rated-torque penalties use [Casbot02 motor ratings](../configs/robots/casbot02_rated_motors.yaml).
-All three use the same Casbot02 solver and observation history. The existing
+The G1, RP1 and G1 release profiles use the same Casbot02 solver and observation history. The existing
 `scripts/train_casbot02_no_lie_down.sh` selects G1 rewards with 0% lie-down resets.
 
 The [g1_release profile](../configs/profiles/casbot02_g1_release.yaml) uses the
@@ -128,6 +130,36 @@ noise is sampled independently at 200 Hz within ±10% of each joint's nominal
 effort limit. FB updates use BF16 autocast with FP32 parameters. The saved UFO
 configuration supplies the switches and weights. The reward formulas and
 randomization timing follow [RoboParty's public P-BFM implementation](https://github.com/Roboparty/P-BFM/tree/6bbee90e3b03cee8d8b5be9548b6eaa311464b3d/pbfm/envs/mjlab).
+
+The Casbot02 RPO profile follows the [official RPO FB configuration](../configs/robots/rpo.yaml).
+It uses 768,000,000 global steps, seed 52, BF16 updates and 5,120,000 replay
+transitions per GPU. The training schedule saves the model every 16,384,000
+steps and evaluates tracking every 3,276,800 steps. Its auxiliary rewards include
+slip, joint power, rated joint speed and effort, and angular momentum. The motor
+delay is sampled at reset from 0–4 physics steps (0–20 ms). Its RoboParty
+actuator uses Casbot02's 27 joints and motor ratings. Like RPO, it multiplies
+the policy action by 8, clips it to ±8, and applies a fixed scale of 0.4.
+This allows joint targets up to ±3.2 rad from the default pose.
+The torque–speed curve uses each ENCOS motor's rated output speed as the end
+of its constant-torque region. Nominal joint dry friction is 0.05 N·m on the
+four ankle axes and 0.01 N·m elsewhere. Startup randomization scales each by
+0.8–1.2. The torso mass and COM randomizations target `waist_yaw_link`.
+The Casbot02 collision shapes use RPO's four-dimensional contacts and contact
+material for this profile. Robot sliding friction is sampled in [0.3, 1.6]
+and takes priority over the floor friction.
+
+Tracking evaluation during training supports the RoboParty actuator. The
+Casbot02 native sim2sim launcher currently supports only `builtin_position`
+actuators.
+
+For the 2,560,000-transition replay used in earlier Casbot02 experiments, run
+the same profile with an explicit buffer size and a separate output directory.
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 ./run_train.sh \
+  --robot casbot02 --training-profile rpo --agent fb --gpu-ids all \
+  --buffer-size 2560000 --work-dir runs/casbot02_fb_rpo_lie0_b2560000
+```
 
 ## FB Training
 
