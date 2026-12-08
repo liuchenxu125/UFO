@@ -1,9 +1,12 @@
 import json
 import sys
 
+import mujoco
 import numpy as np
 import pytest
 from mjlab.entity import Entity
+from mjlab.scene import Scene
+from omegaconf import OmegaConf
 
 from ufo.envs.actuators import RoboPartyActuatorCfg
 from ufo.envs.config import make_mjlab_ufo_env_cfg, resolve_task_config
@@ -32,20 +35,66 @@ def test_registered_runs_select_separate_directories(monkeypatch, profile, work_
     assert args.work_dir == work_dir
 
 
-def test_g1_profile_matches_existing_casbot02_training():
+def test_g1_profile_applies_collision_settings_and_physics_step_motor_delay():
     original = _config()
     profile = _config(profile="g1")
-    task = resolve_task_config(profile.env, 2)
-    assert task == resolve_task_config(original.env, 2)
+    env = type(profile.env).model_validate_json(profile.env.model_dump_json())
+    task = resolve_task_config(env, 2)
+    original_task = resolve_task_config(original.env, 2)
+    assert task == OmegaConf.merge(original_task, {
+        "domain_rand": {"friction_range": [0.3, 1.6]},
+    })
     assert task.lie_down_init and task.lie_down_init_prob == 0.3
     assert profile.agent == original.agent
-    motors = profile.env.robot_training["actuator"]["joints"]
-    assert len(motors) == 27
-    assert all(motor["friction"] == 0.0 for motor in motors.values())
+    assert env.robot_training == {
+        **original.env.robot_training,
+        "actuator": {**original.env.robot_training["actuator"], "min_delay": 0, "max_delay": 2},
+    }
+
+    xml_model = mujoco.MjModel.from_xml_path(env.mjcf_path)
+    xml_collision = (xml_model.geom_contype != 0) | (xml_model.geom_conaffinity != 0)
+    assert xml_collision.sum() == 29
+    assert np.all(xml_model.geom_condim[xml_collision] == 4)
+    np.testing.assert_array_equal(xml_model.geom_priority, xml_collision.astype(int))
+
+    scene = make_mjlab_ufo_env_cfg(task, num_envs=2, seed=4728, mjcf_path=env.mjcf_path,
+                                   auto_reset=False, robot_training=env.robot_training)
+    model = Scene(scene.scene, device="cpu").compile()
+    floor = model.geom("terrain")
+    assert floor.friction[0] == pytest.approx(1.0)
+    assert floor.priority == 0
+    assert floor.condim == 3
+    robot_collision = (model.geom_contype != 0) | (model.geom_conaffinity != 0)
+    robot_collision[floor.id] = False
+    np.testing.assert_array_equal(model.geom_priority, robot_collision.astype(int))
+    assert robot_collision.sum() == 29
+    assert np.all(model.geom_condim[robot_collision] == 4)
+    sole_shapes = []
+    for side in ("left", "right"):
+        ankle = model.body(f"robot/{side}_leg_ankle_roll_link")
+        foot_geoms = np.flatnonzero(robot_collision & (model.geom_bodyid == ankle.id))
+        assert {model.geom(i).name for i in foot_geoms} == {f"robot/{side}_foot{i}_collision" for i in range(1, 8)}
+        assert np.all(model.geom_type[foot_geoms] == mujoco.mjtGeom.mjGEOM_CAPSULE)
+        np.testing.assert_allclose(model.geom_size[foot_geoms, 0], 0.01)
+        assert np.min(model.geom_pos[foot_geoms, 2] - model.geom_size[foot_geoms, 0]) == pytest.approx(-0.0648)
+        foot_geoms = foot_geoms[np.argsort(model.geom_pos[foot_geoms, 1])]
+        centers = model.geom_pos[foot_geoms]
+        sizes = model.geom_size[foot_geoms]
+        np.testing.assert_allclose(centers, centers[::-1] * [1, -1, 1], atol=1e-12)
+        np.testing.assert_allclose(sizes, sizes[::-1])
+        sole_shapes.append(np.column_stack((centers, sizes)))
+    np.testing.assert_allclose(sole_shapes[0], sole_shapes[1])
+    assert scene.events["random_geom_friction"].params["ranges"] == (0.3, 1.6)
+    assert scene.events["random_geom_friction"].params["asset_cfg"].geom_names == ".*"
+    assert "random_foot_friction" not in scene.events
+    actuators = scene.scene.entities["robot"].articulation.actuators
+    assert len(actuators) == 27
+    assert {(a.delay_min_lag, a.delay_max_lag) for a in actuators} == {(0, 2)}
+    assert scene.sim.mujoco.timestep == pytest.approx(0.005)
 
 
 def test_g1_release_uses_published_fb_weights_and_casbot02_motors():
-    base = _config(profile="g1")
+    base = _config()
     release = _config(profile="g1_release")
     assert release.env.mjcf_path == base.env.mjcf_path
     assert release.env.motion_data_path == base.env.motion_data_path
@@ -62,6 +111,8 @@ def test_g1_release_uses_published_fb_weights_and_casbot02_motors():
         "penalty_undesired_contact": 0.0, "penalty_body_impact": -1.0, "feet_stumble": -2.0,
     }
     task = resolve_task_config(release.env, 2)
+    assert task.ground_sliding_friction is None
+    assert task.robot_collision_priority is None
     assert task.rewards.set_reward == "pbfm"
     assert task.rewards.reward_scales.penalty_body_impact == -1.0
     assert task.rewards.reward_scales.feet_stumble == -2.0
@@ -219,7 +270,8 @@ def test_casbot02_rpo_compiles_rpo_contacts_and_encos_motors_from_snapshot():
         assert model.dof_damping[dof] == pytest.approx(0.01 if name in ankles or name.startswith("upper_") else 0.02)
         assert 0 < motor["keep_velocity"] == motor["rated_velocity"] < motor["velocity_limit"]
     collision = (model.geom_contype != 0) | (model.geom_conaffinity != 0)
-    assert collision.sum() == 19
+    collision_count = 29  # 15 non-foot collision geoms and 14 sole capsules.
+    assert collision.sum() == collision_count
     assert np.all(model.geom_condim[collision] == 4) and np.all(model.geom_priority[collision] == 1)
-    np.testing.assert_allclose(model.geom_friction[collision], np.tile([1., .005, .0001], (19, 1)))
-    np.testing.assert_allclose(model.geom_solref[collision], np.tile([.02, 1.], (19, 1)))
+    np.testing.assert_allclose(model.geom_friction[collision], np.tile([1., .005, .0001], (collision_count, 1)))
+    np.testing.assert_allclose(model.geom_solref[collision], np.tile([.02, 1.], (collision_count, 1)))

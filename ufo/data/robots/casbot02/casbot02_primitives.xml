@@ -9,7 +9,10 @@
     <joint limited="true" damping="0.01" frictionloss="0.01" armature="0.01" pos="0 0 0" />
     <motor ctrllimited="false" forcelimited="false" />
     <default class="collision">
-      <geom condim="3" group="0" contype="1" conaffinity="15" solref="0.001 2" friction="0.9 0.2 0.2" />
+      <geom condim="4" priority="1" group="0" contype="1" conaffinity="15" solref="0.001 2" friction="0.9 0.2 0.2" />
+      <default class="foot_capsule_collision">
+        <geom type="capsule" size="0.01" density="0" rgba="1 1 1 1" />
+      </default>
     </default>
     <default class="visual">
       <geom group="1" conaffinity="0" contype="0" density="0" />
@@ -21,7 +24,7 @@
       <joint damping="0.01" frictionloss="0.01" armature="0.01" />
     </default>
     <default class="primitive_collision">
-      <geom type="capsule" group="3" rgba="0.2 0.6 0.2 0.35" contype="1" conaffinity="1" condim="1" density="0" />
+      <geom type="capsule" group="3" rgba="0.2 0.6 0.2 0.35" contype="1" conaffinity="1" condim="4" priority="1" density="0" />
     </default>
   </default>
   <asset>
@@ -88,15 +91,22 @@
                   <inertial pos="0.022729 0.0012472 -0.036097" quat="-0.00552979 0.685771 -0.0209495 0.727494" mass="1.1006" diaginertia="0.00625553 0.00580738 0.00145009" />
                   <joint name="leg_l6_joint" pos="0 0 0" axis="1 0 0" range="-0.50614 0.50614" armature="0.029" frictionloss="0" damping="0" />
                   <geom name="left_foot_visual" type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.79216 0.81961 0.93333 1" mesh="left_leg_ankle_roll_link" class="visual" />
-                  <geom name="left_foot_collision" type="mesh" rgba="1 1 1 1" mesh="left_leg_ankle_roll_link" class="collision" />
+                  <!-- Sole strips are symmetric about the ankle-roll frame's Y=0 plane. -->
+                  <geom name="left_foot1_collision" class="foot_capsule_collision" fromto="-0.048 -0.05 -0.053 0.101 -0.05 -0.053" />
+                  <geom name="left_foot2_collision" class="foot_capsule_collision" fromto="-0.073 -0.04 -0.0548 0.134 -0.04 -0.0548" />
+                  <geom name="left_foot3_collision" class="foot_capsule_collision" fromto="-0.088 -0.02 -0.0548 0.159 -0.02 -0.0548" />
+                  <geom name="left_foot4_collision" class="foot_capsule_collision" fromto="-0.091 0 -0.0548 0.161 0 -0.0548" />
+                  <geom name="left_foot5_collision" class="foot_capsule_collision" fromto="-0.088 0.02 -0.0548 0.159 0.02 -0.0548" />
+                  <geom name="left_foot6_collision" class="foot_capsule_collision" fromto="-0.073 0.04 -0.0548 0.134 0.04 -0.0548" />
+                  <geom name="left_foot7_collision" class="foot_capsule_collision" fromto="-0.048 0.05 -0.053 0.101 0.05 -0.053" />
                 </body>
               </body>
-              <geom name="left_shin_collision" class="primitive_collision" size="0.05" fromto="0.005 0 -0.045 0.005 0 -0.395" />
+              <geom name="left_shin_collision" class="primitive_collision" type="capsule" size="0.046" fromto="0.014 0 -0.005 0.018 0 -0.395" />
             </body>
-            <geom name="left_thigh_collision" class="primitive_collision" size="0.073" fromto="-0.005 0 -0.045 -0.02 0 -0.28" />
+            <geom name="left_thigh_collision" class="primitive_collision" type="capsule" size="0.056" fromto="0.002 0 -0.060 -0.016 0 -0.275" />
           </body>
+          <geom name="left_hip_roll_collision" class="primitive_collision" type="capsule" size="0.050" fromto="0.015 0 0.005 0 0 -0.075" />
         </body>
-        <geom name="left_hip_collision" class="primitive_collision" size="0.075" fromto="0.000619395442 -0.0028176466 0.00615787596 -0.00138714339 0.0888404246 -0.058933909" />
       </body>
       <body name="right_leg_pelvic_pitch_link" pos="0 -0.061 0.0575">
         <inertial pos="0.0073684 -0.073515 -0.047566" quat="0.910949 0.407376 -0.0339189 0.0553705" mass="2.1692" diaginertia="0.0039263 0.00331282 0.00187007" />
@@ -123,15 +133,21 @@
                   <inertial pos="0.0231 -0.001227 -0.032967" quat="0.00258561 0.690017 0.0161851 0.723607" mass="1.0936" diaginertia="0.00708339 0.00652483 0.00166808" />
                   <joint name="leg_r6_joint" pos="0 0 0" axis="1 0 0" range="-0.50614 0.50614" armature="0.029" frictionloss="0" damping="0" />
                   <geom name="right_foot_visual" type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.79216 0.81961 0.93333 1" mesh="right_leg_ankle_roll_link" class="visual" />
-                  <geom name="right_foot_collision" type="mesh" rgba="1 1 1 1" mesh="right_leg_ankle_roll_link" class="collision" />
+                  <geom name="right_foot1_collision" class="foot_capsule_collision" fromto="-0.048 -0.05 -0.053 0.101 -0.05 -0.053" />
+                  <geom name="right_foot2_collision" class="foot_capsule_collision" fromto="-0.073 -0.04 -0.0548 0.134 -0.04 -0.0548" />
+                  <geom name="right_foot3_collision" class="foot_capsule_collision" fromto="-0.088 -0.02 -0.0548 0.159 -0.02 -0.0548" />
+                  <geom name="right_foot4_collision" class="foot_capsule_collision" fromto="-0.091 0 -0.0548 0.161 0 -0.0548" />
+                  <geom name="right_foot5_collision" class="foot_capsule_collision" fromto="-0.088 0.02 -0.0548 0.159 0.02 -0.0548" />
+                  <geom name="right_foot6_collision" class="foot_capsule_collision" fromto="-0.073 0.04 -0.0548 0.134 0.04 -0.0548" />
+                  <geom name="right_foot7_collision" class="foot_capsule_collision" fromto="-0.048 0.05 -0.053 0.101 0.05 -0.053" />
                 </body>
               </body>
-              <geom name="right_shin_collision" class="primitive_collision" size="0.05" fromto="0.005 0 -0.045 0.005 0 -0.395" />
+              <geom name="right_shin_collision" class="primitive_collision" type="capsule" size="0.046" fromto="0.014 0 -0.005 0.018 0 -0.395" />
             </body>
-            <geom name="right_thigh_collision" class="primitive_collision" size="0.073" fromto="-0.005 0 -0.045 -0.02 0 -0.28" />
+            <geom name="right_thigh_collision" class="primitive_collision" type="capsule" size="0.056" fromto="0.002 0 -0.060 -0.016 0 -0.275" />
           </body>
+          <geom name="right_hip_roll_collision" class="primitive_collision" type="capsule" size="0.050" fromto="0.015 0 0.005 0 0 -0.075" />
         </body>
-        <geom name="right_hip_collision" class="primitive_collision" size="0.068" fromto="0.00468448875 -0.000535347539 0.0104434089 0.0117569783 -0.0893753885 -0.0618819853" />
       </body>
       <body name="waist_yaw_link" pos="0 0 0.15424">
         <inertial pos="-0.011182 0.00019844 0.18439" quat="0.998775 0.000610279 0.0490013 0.00679043" mass="11.255" diaginertia="0.134276 0.125508 0.0732664" />
@@ -143,7 +159,7 @@
           <body name="head_pitch_link" pos="0 0 0.045409">
             <inertial pos="0.028698 -0.00085276 0.085465" quat="-0.0587996 0.878789 -0.137852 0.453066" mass="1.3964" diaginertia="0.00541108 0.00517545 0.00423357" />
             <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.79216 0.81961 0.93333 1" mesh="head_pitch_link" />
-            <geom name="head_collision" class="primitive_collision" size="0.095" type="sphere" pos="0.02 0 0.075" />
+            <geom name="head_collision" class="primitive_collision" type="sphere" size="0.090" pos="0.018 0 0.082" />
           </body>
         </body>
         <body name="left_shoulder_pitch_link" pos="0 0.145 0.2673">
@@ -174,14 +190,13 @@
                       <inertial pos="-0.0011269 0.00026424 -0.027639" mass="0.11076" fullinertia="9.193E-05 0.00019499 0.00013457 1.1E-06 -1.57E-06 -5.1E-07" />
                       <joint name="upper_left_7_joint" pos="0 0 0" axis="1 0 0" range="-1.0472 1.5708" armature="0.0245" frictionloss="0" damping="0" />
                       <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.79216 0.81961 0.93333 1" mesh="left_wrist_roll_link" />
-                      <geom name="left_wrist_collision" class="primitive_collision" size="0.049" fromto="-0.000500019474452 7.19477290904e-08 -0.035542245934 -0.000500019474452 7.19477290904e-08 0.00439409342764" />
+                      <geom name="left_hand_collision" class="primitive_collision" type="capsule" size="0.026" fromto="0 0 -0.025 0 0 -0.042" />
                     </body>
                   </body>
-                  <geom name="left_forearm_collision" class="primitive_collision" size="0.042" fromto="0 0 -0.02 0 0 -0.135" />
                 </body>
-                <geom name="left_elbow_collision" class="primitive_collision" size="0.048" fromto="0 0 0.005 0 0 -0.055" />
+                <geom name="left_forearm_collision" class="primitive_collision" type="capsule" size="0.038" fromto="0 0 0.005 0 0 -0.175" />
               </body>
-              <geom name="left_upper_arm_collision" class="primitive_collision" size="0.054" fromto="0 0 0.005 0 0 -0.065" />
+              <geom name="left_upper_arm_collision" class="primitive_collision" type="capsule" size="0.042" fromto="0 0 0.115 0 0 -0.055" />
             </body>
           </body>
         </body>
@@ -213,20 +228,19 @@
                       <inertial pos="0.0020498 0.00015117 -0.02908" mass="0.10176" fullinertia="8.585E-05 0.00017694 0.00012118 6.3E-07 -7.22E-06 -2.9E-07" />
                       <joint name="upper_right_7_joint" pos="0 0 0" axis="1 0 0" range="-1.5708 1.0472" damping="0" frictionloss="0" armature="0.0245" />
                       <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.79216 0.81961 0.93333 1" mesh="right_wrist_roll_link" />
-                      <geom name="right_wrist_collision" class="primitive_collision" size="0.049" fromto="-0.000500019304247 7.16955620948e-08 -0.0355422613252 -0.000500019304247 7.16955620948e-08 0.00439408543958" />
+                      <geom name="right_hand_collision" class="primitive_collision" type="capsule" size="0.026" fromto="0 0 -0.025 0 0 -0.042" />
                     </body>
                   </body>
-                  <geom name="right_forearm_collision" class="primitive_collision" size="0.042" fromto="0 0 -0.02 0 0 -0.135" />
                 </body>
-                <geom name="right_elbow_collision" class="primitive_collision" size="0.048" fromto="0 0 0.005 0 0 -0.055" />
+                <geom name="right_forearm_collision" class="primitive_collision" type="capsule" size="0.038" fromto="0 0 0.005 0 0 -0.175" />
               </body>
-              <geom name="right_upper_arm_collision" class="primitive_collision" size="0.054" fromto="0 0 0.005 0 0 -0.065" />
+              <geom name="right_upper_arm_collision" class="primitive_collision" type="capsule" size="0.042" fromto="0 0 0.115 0 0 -0.055" />
             </body>
           </body>
         </body>
-        <geom name="torso_collision" class="primitive_collision" size="0.11" fromto="0.015 0 0.055 0.015 0 0.255" />
+        <geom name="torso_collision" class="primitive_collision" type="capsule" size="0.102" fromto="0.008 0 0.100 0.008 0 0.262" />
       </body>
-      <geom name="pelvis_collision" class="primitive_collision" size="0.07" fromto="0 0 0.025 0 0 0.105" />
+      <geom name="pelvis_collision" class="primitive_collision" type="capsule" size="0.070" fromto="0 0 0.045 0 0 0.085" />
     </body>
   </worldbody>
   <actuator>

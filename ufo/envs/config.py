@@ -5,6 +5,7 @@ MJLabCore owns task resets and observations; mjlab owns physics and episode coun
 
 import math
 import os
+import re
 import typing as tp
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -239,6 +240,16 @@ def make_mjlab_ufo_env_cfg(
     if "actuatorfrcrange" in xml_path.read_text():
         raise ValueError(f"MJLab robot XML must not contain actuatorfrcrange: {xml_path}")
 
+    domain_rand = config.domain_rand
+    foot_friction = domain_rand.get("foot_friction")
+    foot_geom_names = tuple(foot_friction.geom_names) if foot_friction is not None else ()
+    foot_priority = foot_friction.get("priority") if foot_friction is not None else None
+    collision_priority = config.get("robot_collision_priority")
+    collision_condim = config.get("robot_collision_condim")
+    if collision_priority is None and config.rewards.set_reward == "roboparty":
+        # Use the robot's sampled friction against the priority-0 terrain.
+        collision_priority = 1
+
     def spec_fn():
         spec = mujoco.MjSpec.from_file(str(xml_path))
         # MJLab builds each robot's configured actuators over the XML skeleton.
@@ -254,9 +265,12 @@ def make_mjlab_ufo_env_cfg(
                 geom.conaffinity = material.conaffinity
                 geom.friction = list(material.friction)
                 geom.solref = list(material.solref)
-            if config.rewards.set_reward == "roboparty":
-                # Floor friction is 1 in the source's multiply rule; preserve robot samples below 1.
-                geom.priority = 1
+            if collision_condim is not None:
+                geom.condim = collision_condim
+            if collision_priority is not None:
+                geom.priority = collision_priority
+            if foot_priority is not None and geom.name in foot_geom_names:
+                geom.priority = foot_priority
         return spec
 
     stiffness = _to_float_dict(config.robot.control.stiffness)
@@ -398,7 +412,6 @@ def make_mjlab_ufo_env_cfg(
     terminations = {
         "time_out": TerminationTermCfg(func=mjlab_terminations.time_out, time_out=True),
     }
-    domain_rand = config.domain_rand
     events = {}
     mass_randomizer = mjlab_dr.body_mass
     if bool(domain_rand.get("mass_scale_inertia", False)):
@@ -506,20 +519,34 @@ def make_mjlab_ufo_env_cfg(
                 params={"asset_cfg": SceneEntityCfg("robot", joint_names=dof_names), "operation": "scale", "ranges": tuple(ranges)},
             )
     if bool(domain_rand.get("randomize_friction", False)):
-        events["random_geom_friction"] = EventTermCfg(
-            mode="startup",
-            func=mjlab_dr.geom_friction,
-            params={
-                "asset_cfg": SceneEntityCfg("robot", geom_names=".*"),
-                "operation": "abs",
-                "axes": [0],
-                "ranges": tuple(float(x) for x in _to_list(domain_rand.friction_range)),
-            },
-        )
+        friction_targets = {"random_geom_friction": (".*", domain_rand.friction_range)}
+        if foot_friction is not None:
+            foot_geoms = tuple(re.escape(name) for name in foot_geom_names)
+            foot_pattern = "|".join(foot_geoms)
+            friction_targets["random_geom_friction"] = (f"(?!(?:{foot_pattern})$).*", domain_rand.friction_range)
+            friction_targets["random_foot_friction"] = (foot_geoms, foot_friction.range)
+        for event_name, (geom_names, ranges) in friction_targets.items():
+            events[event_name] = EventTermCfg(
+                mode="startup",
+                func=mjlab_dr.geom_friction,
+                params={
+                    "asset_cfg": SceneEntityCfg("robot", geom_names=geom_names),
+                    "operation": "abs",
+                    "axes": [0],
+                    "ranges": tuple(float(x) for x in ranges),
+                },
+            )
 
     physics_options = {}
     if (robot_training or {}).get("use_roboparty_solver", config.rewards.set_reward == "roboparty"):
         physics_options = {"integrator": "implicitfast", "cone": "pyramidal", "iterations": 100, "ls_iterations": 50, "tolerance": 1e-6}
+
+    def configure_ground(spec):
+        sliding_friction = float(config.ground_sliding_friction)
+        if not math.isfinite(sliding_friction) or sliding_friction < 0.0:
+            raise ValueError("ground_sliding_friction must be finite and non-negative")
+        spec.geom("terrain").friction[0] = sliding_friction
+
     return ManagerBasedRlEnvCfg(
         decimation=int(config.simulator.config.sim.control_decimation),
         scene=SceneCfg(
@@ -528,6 +555,7 @@ def make_mjlab_ufo_env_cfg(
             terrain=TerrainEntityCfg(terrain_type="plane", env_spacing=float(config.env_spacing)),
             entities={"robot": robot_cfg},
             sensors=sensors,
+            spec_fn=configure_ground if config.get("ground_sliding_friction") is not None else None,
         ),
         observations=observations,
         actions=actions,

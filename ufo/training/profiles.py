@@ -13,7 +13,20 @@ def apply_casbot02_profile(robot: RobotTrainingSpec, profile: str) -> RobotTrain
     if robot.robot.name != "casbot02" or profile not in CASBOT02_PROFILES:
         raise ValueError(f"Unsupported training profile {profile!r} for robot {robot.robot.name!r}")
     if profile == "g1":
-        return replace(robot, task_overrides={**robot.task_overrides, "lie_down_init": True, "lie_down_init_prob": 0.3})
+        return replace(
+            robot,
+            task_overrides={
+                **robot.task_overrides,
+                "lie_down_init": True,
+                "lie_down_init_prob": 0.3,
+                "domain_rand": {
+                    **robot.task_overrides.get("domain_rand", {}),
+                    "friction_range": [0.3, 1.6],
+                    "foot_friction": None,
+                },
+            },
+            actuator={**robot.actuator, "min_delay": 0, "max_delay": 2},
+        )
     if profile == "g1_release":
         path = builtin_robot_config("casbot02").parents[1] / "profiles" / "casbot02_g1_release.yaml"
         release = OmegaConf.load(path)
