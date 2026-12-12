@@ -32,10 +32,16 @@ def apply_casbot02_profile(robot: RobotTrainingSpec, profile: str) -> RobotTrain
         release = OmegaConf.load(path)
         task = OmegaConf.merge(robot.task_overrides, release.task_overrides)
         fb = OmegaConf.merge(robot.fb_agent_overrides, release.fb_agent_overrides)
+        rp1_actuator = OmegaConf.load(builtin_robot_config("rp1")).training.actuator
         return replace(
             robot,
             task_overrides=OmegaConf.to_container(task, resolve=True),
             fb_agent_overrides=OmegaConf.to_container(fb, resolve=True),
+            actuator={
+                **robot.actuator,
+                "min_delay": rp1_actuator.min_delay,
+                "max_delay": rp1_actuator.max_delay,
+            },
         )
 
     if profile == "rpo":

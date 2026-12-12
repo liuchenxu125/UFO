@@ -24,7 +24,7 @@
       <joint damping="0.01" frictionloss="0.01" armature="0.01" />
     </default>
     <default class="primitive_collision">
-      <geom type="capsule" group="3" rgba="0.2 0.6 0.2 0.35" contype="1" conaffinity="1" condim="4" priority="1" density="0" />
+      <geom type="capsule" group="3" rgba="0.2 0.6 0.2 0.35" contype="1" conaffinity="1" condim="4" priority="1" density="0" friction="0.9 0.2 0.2" />
     </default>
   </default>
   <asset>

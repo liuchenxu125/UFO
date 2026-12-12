@@ -7,15 +7,14 @@ task_overrides:
   domain_rand:
     link_mass_range: [0.9, 1.1]
     link_mass_pseudo_inertia: true
+    friction_range: [0.3, 1.6]
     randomize_pd_gain: true
     pd_gain_reset: true
-    kp_range: [0.75, 1.25]
-    kd_range: [0.75, 1.25]
-    randomize_torque_rfi: true
-    rfi_lim: 0.1
+    kp_range: [0.85, 1.15]
+    kd_range: [0.85, 1.15]
+    randomize_torque_rfi: false
     randomize_rfi_lim: false
-    randomize_ctrl_delay: true
-    ctrl_delay_step_range: [0, 2]
+    randomize_ctrl_delay: false  # Use RP1's physics-step actuator delay.
   rewards:
     set_reward: pbfm
     reward_scales:

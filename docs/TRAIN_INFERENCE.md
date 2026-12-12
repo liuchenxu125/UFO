@@ -119,17 +119,17 @@ Its rated-speed and rated-torque penalties use [Casbot02 motor ratings](../confi
 The G1, RP1 and G1 release profiles use the same Casbot02 solver and observation history. The existing
 `scripts/train_casbot02_no_lie_down.sh` selects G1 rewards with 0% lie-down resets.
 
-The [g1_release profile](../configs/profiles/casbot02_g1_release.yaml) uses the
+The [g1_release profile](../configs/profiles/casbot02_g1_release.yaml) is based on the
 [hardware checkpoint's original training configuration](https://huggingface.co/xuewang/ufo-g1-policy/blob/da3727034a058eae588a16af142764ee34bdada4/g1_policy/training_config.json).
 Its FB auxiliary weights include body impact −1, foot slip −4 and foot stumble
 −2. The binary undesired-contact weight is zero. For body impact, Casbot02 uses
 its own pelvis, hip and shoulder body-name patterns. The joint gains are sampled
-at reset in [0.75, 1.25] times nominal. Each link's mass and inertia are scaled
-at startup in [0.9, 1.1]. Command delay is 0, 20 or 40 ms at 50 Hz. Torque
-noise is sampled independently at 200 Hz within ±10% of each joint's nominal
-effort limit. FB updates use BF16 autocast with FP32 parameters. The saved UFO
-configuration supplies the switches and weights. The reward formulas and
-randomization timing follow [RoboParty's public P-BFM implementation](https://github.com/Roboparty/P-BFM/tree/6bbee90e3b03cee8d8b5be9548b6eaa311464b3d/pbfm/envs/mjlab).
+at reset in [0.85, 1.15] times nominal. Each link's mass and inertia are scaled
+at startup in [0.9, 1.1], and robot sliding friction is sampled in [0.3, 1.6].
+The actuator uses RP1's 0–2 physics-step command delay
+(0, 5 or 10 ms at 200 Hz). Policy-frame delay and random joint torque injection
+are disabled. FB updates use BF16 autocast with FP32 parameters. The reward
+formulas and other randomization timing follow [RoboParty's public P-BFM implementation](https://github.com/Roboparty/P-BFM/tree/6bbee90e3b03cee8d8b5be9548b6eaa311464b3d/pbfm/envs/mjlab).
 
 The Casbot02 RPO profile follows the [official RPO FB configuration](../configs/robots/rpo.yaml).
 It uses 768,000,000 global steps, seed 52, BF16 updates and 5,120,000 replay

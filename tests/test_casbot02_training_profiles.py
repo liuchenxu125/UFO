@@ -5,6 +5,7 @@ import mujoco
 import numpy as np
 import pytest
 from mjlab.entity import Entity
+from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.scene import Scene
 from omegaconf import OmegaConf
 
@@ -56,6 +57,7 @@ def test_g1_profile_applies_collision_settings_and_physics_step_motor_delay():
     assert xml_collision.sum() == 29
     assert np.all(xml_model.geom_condim[xml_collision] == 4)
     np.testing.assert_array_equal(xml_model.geom_priority, xml_collision.astype(int))
+    np.testing.assert_allclose(xml_model.geom_friction[xml_collision], np.tile([0.9, 0.2, 0.2], (29, 1)))
 
     scene = make_mjlab_ufo_env_cfg(task, num_envs=2, seed=4728, mjcf_path=env.mjcf_path,
                                    auto_reset=False, robot_training=env.robot_training)
@@ -69,6 +71,7 @@ def test_g1_profile_applies_collision_settings_and_physics_step_motor_delay():
     np.testing.assert_array_equal(model.geom_priority, robot_collision.astype(int))
     assert robot_collision.sum() == 29
     assert np.all(model.geom_condim[robot_collision] == 4)
+    np.testing.assert_allclose(model.geom_friction[robot_collision], np.tile([0.9, 0.2, 0.2], (29, 1)))
     sole_shapes = []
     for side in ("left", "right"):
         ankle = model.body(f"robot/{side}_leg_ankle_roll_link")
@@ -96,9 +99,14 @@ def test_g1_profile_applies_collision_settings_and_physics_step_motor_delay():
 def test_g1_release_uses_published_fb_weights_and_casbot02_motors():
     base = _config()
     release = _config(profile="g1_release")
+    rp1_actuator = _config(profile="rp1").env.robot_training["actuator"]
+    rp1_delay = {key: rp1_actuator[key] for key in ("min_delay", "max_delay")}
     assert release.env.mjcf_path == base.env.mjcf_path
     assert release.env.motion_data_path == base.env.motion_data_path
-    assert release.env.robot_training == base.env.robot_training
+    assert release.env.robot_training == {
+        **base.env.robot_training,
+        "actuator": {**base.env.robot_training["actuator"], **rp1_delay},
+    }
     assert release.agent.model == base.agent.model
     assert release.agent.train == base.agent.train.model_copy(update={"use_bf16_amp": True})
     assert release.tags["training_profile"] == "g1_release"
@@ -124,9 +132,28 @@ def test_g1_release_uses_published_fb_weights_and_casbot02_motors():
     assert dr.base_com_body == "waist_yaw_link"
     assert dr.link_mass_pseudo_inertia and dr.link_mass_range == [0.9, 1.1]
     assert dr.randomize_pd_gain and dr.pd_gain_reset
-    assert dr.kp_range == dr.kd_range == [0.75, 1.25]
-    assert dr.randomize_torque_rfi and dr.rfi_lim == 0.1 and not dr.randomize_rfi_lim
-    assert dr.randomize_ctrl_delay and dr.ctrl_delay_step_range == [0, 2]
+    assert dr.kp_range == dr.kd_range == [0.85, 1.15]
+    assert not dr.randomize_torque_rfi and not dr.randomize_rfi_lim
+    assert not dr.randomize_ctrl_delay
+
+    scene = make_mjlab_ufo_env_cfg(
+        task, num_envs=2, seed=4728, mjcf_path=release.env.mjcf_path,
+        auto_reset=False, robot_training=release.env.robot_training,
+    )
+    actuators = scene.scene.entities["robot"].articulation.actuators
+    assert len(actuators) == 27
+    delay_ranges = {(a.delay_min_lag, a.delay_max_lag) for a in actuators}
+    assert delay_ranges == {(rp1_delay["min_delay"], rp1_delay["max_delay"])}
+    assert scene.sim.mujoco.timestep == pytest.approx(0.005)
+    assert type(scene.actions["actions"]) is JointPositionActionCfg
+    pd_event = scene.events["random_pd_gain"]
+    assert pd_event.mode == "reset"
+    assert pd_event.params["kp_range"] == pd_event.params["kd_range"] == (0.85, 1.15)
+    friction_event = scene.events["random_geom_friction"]
+    assert friction_event.mode == "startup"
+    assert friction_event.params["ranges"] == (0.3, 1.6)
+    assert friction_event.params["axes"] == [0]
+    assert friction_event.params["asset_cfg"].geom_names == ".*"
 
 
 @pytest.mark.parametrize(("saved", "requested"), [

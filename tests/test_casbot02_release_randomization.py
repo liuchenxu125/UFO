@@ -55,7 +55,7 @@ def test_release_density_com_and_pd_after_partial_resets(tmp_path):
                 torch.testing.assert_close(after[keep], before[keep], atol=0, rtol=0)
                 assert (after[reset] != before[reset]).any()
                 ratio = after / default
-                assert ((ratio >= 0.75 - 1e-6) & (ratio <= 1.25 + 1e-6)).all()
+                assert ((ratio >= 0.85 - 1e-6) & (ratio <= 1.15 + 1e-6)).all()
         torch.testing.assert_close(sim.model.body_mass[:, ids], sim.get_default_field("body_mass")[ids] * scale)
     finally:
         env.close()
