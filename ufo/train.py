@@ -166,9 +166,6 @@ def build_mjlab_config(
     tags = {"backend": "mjlab", "agent": agent, "distributed_rank": distributed_rank, "distributed_world_size": distributed_world_size}
     if training_profile:
         tags["training_profile"] = training_profile
-        # Keep the Casbot02 solver for both sides of the reward/DR comparison.
-        if training_profile == "rp1":
-            robot_env["use_roboparty_solver"] = False
     return TrainConfig(
         name="TrainConfig",
         agent=agent_cfg,

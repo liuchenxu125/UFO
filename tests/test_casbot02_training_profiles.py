@@ -25,7 +25,7 @@ def _config(robot="casbot02", profile=None):
 
 @pytest.mark.parametrize(("profile", "work_dir"), [
     ("g1", "runs/casbot02_fb_g1_lie30"),
-    ("rp1", "runs/casbot02_fb_rp1_lie0"),
+    ("rp1", "runs/casbot02_fb_rp1_lie0_384m_seed52"),
     ("g1_release", "runs/casbot02_fb_g1_release_lie30"),
     ("rpo", "runs/casbot02_fb_rpo_lie0"),
 ])
@@ -182,17 +182,19 @@ def test_rp1_profile_maps_rewards_randomization_and_preserves_casbot02_actuators
     rp1 = resolve_task_config(ref.env, 2)
     original = _config()
     assert task.rewards == rp1.rewards
-    assert cfg.agent.aux_rewards == ref.agent.aux_rewards
-    assert cfg.agent.aux_rewards_scaling == ref.agent.aux_rewards_scaling
+    assert cfg.agent == ref.agent
     assert not task.lie_down_init and task.lie_down_init_prob == 0.0
     assert env.motion_data_path == original.env.motion_data_path
     assert env.mjcf_path == original.env.mjcf_path
     base = resolve_task_config(original.env, 2)
-    assert task.robot.control == base.robot.control
+    action_fields = ("action_scale", "action_rescale", "action_clip_value", "normalize_action_to")
+    assert task.robot.control == OmegaConf.merge(
+        base.robot.control, {field: rp1.robot.control[field] for field in action_fields}
+    )
     assert task.obs == base.obs
-    assert cfg.agent.train.reg_coeff_aux == ref.agent.train.reg_coeff_aux
-    assert cfg.agent.train.reg_coeff == ref.agent.train.reg_coeff
-    assert cfg.agent.train.use_bf16_amp == original.agent.train.use_bf16_amp
+    for key in ("prioritization", "prioritization_mode", "prioritization_min_val", "prioritization_max_val",
+                "prioritization_scale", "eval_at_start", "eval_every_steps", "log_every_steps"):
+        assert getattr(cfg, key) == getattr(ref, key)
 
     scene = make_mjlab_ufo_env_cfg(
         task, num_envs=2, seed=4728, mjcf_path=env.mjcf_path, auto_reset=False,
@@ -200,6 +202,13 @@ def test_rp1_profile_maps_rewards_randomization_and_preserves_casbot02_actuators
     )
     robot = Entity(scene.scene.entities["robot"])
     model = robot.spec.compile()
+    assert scene.sim.mujoco.tolerance == 1e-6
+    collision = (model.geom_contype != 0) | (model.geom_conaffinity != 0)
+    assert collision.sum() == 29
+    np.testing.assert_allclose(model.geom_solref[collision], np.tile([0.01, 1.0], (29, 1)))
+    xml = mujoco.MjModel.from_xml_path(env.mjcf_path)
+    for field in ("geom_contype", "geom_conaffinity", "geom_priority", "geom_condim", "geom_friction"):
+        np.testing.assert_array_equal(getattr(model, field), getattr(xml, field))
     names = list(task.robot.dof_names)
     assert [model.joint(int(j)).name for j in model.actuator_trnid[:, 0]] == names
     motor_examples = ["leg_l1_joint", "leg_l3_joint", "upper_left_1_joint", "upper_left_3_joint"]
@@ -215,8 +224,10 @@ def test_rp1_profile_maps_rewards_randomization_and_preserves_casbot02_actuators
     np.testing.assert_allclose(model.dof_armature[dofs], [motors[j]["armature"] for j in names])
     assert len(dofs) == 27
     np.testing.assert_allclose(model.dof_frictionloss[dofs], 0.01)
-    np.testing.assert_allclose([scene.actions["actions"].scale[j] for j in names],
-                               [0.25 * motors[j]["effort_limit"] / base.robot.control.stiffness[j] for j in names])
+    assert task.robot.control.normalize_action_to == task.robot.control.action_clip_value == 8.0
+    assert not task.robot.control.action_rescale
+    assert scene.actions["actions"].use_default_offset
+    assert scene.actions["actions"].scale == dict.fromkeys(names, 0.4)
     assert [a.delay_max_lag for a in scene.scene.entities["robot"].articulation.actuators] == [2] * 27
     assert "normal_contact" in {sensor.name for sensor in scene.scene.sensors}
     for event in scene.events.values():
@@ -238,14 +249,15 @@ def test_rp1_profile_maps_rewards_randomization_and_preserves_casbot02_actuators
     assert events["random_geom_friction"].params["ranges"] == (0.3, 1.6)
 
 
-def test_casbot02_rpo_uses_official_schedule_unless_overridden(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["train", "--training-profile", "rpo"])
+@pytest.mark.parametrize(("profile", "steps"), [("rp1", 384_000_000), ("rpo", 768_000_000)])
+def test_casbot02_roboparty_profiles_use_official_schedule_unless_overridden(monkeypatch, profile, steps):
+    monkeypatch.setattr(sys, "argv", ["train", "--training-profile", profile])
     args = parse_args()
     assert args.robot_config == builtin_robot_config("casbot02")
     assert args.data_path.endswith("ufo/data/casbot02_motion.pkl")
-    assert (args.seed, args.num_env_steps, args.checkpoint_every_steps) == (52, 768_000_000, 16_384_000)
+    assert (args.seed, args.num_env_steps, args.checkpoint_every_steps) == (52, steps, 16_384_000)
     assert args.buffer_size == 5_120_000
-    monkeypatch.setattr(sys, "argv", ["train", "--training-profile", "rpo", "--seed", "9",
+    monkeypatch.setattr(sys, "argv", ["train", "--training-profile", profile, "--seed", "9",
                                       "--num-env-steps", "8192", "--checkpoint-every-steps", "2048"])
     args = parse_args()
     assert (args.seed, args.num_env_steps, args.checkpoint_every_steps) == (9, 8192, 2048)

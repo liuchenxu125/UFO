@@ -8,9 +8,10 @@ fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7}"
-# G1, RP1 and G1 release share a comparison budget. RPO uses its official FB defaults.
 args=()
-if [[ "$1" != "rpo" ]]; then
+if [[ "$1" == "rp1" ]]; then
+  args=(--buffer-size 2560000)
+elif [[ "$1" != "rpo" ]]; then
   args=(--num-envs 1024 --num-env-steps 192000000 --buffer-size 2560000
         --num-agent-updates 16 --network-width 1024 --shared-critic --seed 4728)
 fi

@@ -255,16 +255,13 @@ def make_mjlab_ufo_env_cfg(
         # MJLab builds each robot's configured actuators over the XML skeleton.
         for actuator in list(spec.actuators):
             spec.delete(actuator)
-        material = config.robot.asset.get("collision_material")
+        material = config.robot.asset.get("collision_material") or {}
         for geom in spec.geoms:
             if not (geom.contype or geom.conaffinity):
                 continue
-            if material is not None:
-                geom.condim = material.condim
-                geom.contype = material.contype
-                geom.conaffinity = material.conaffinity
-                geom.friction = list(material.friction)
-                geom.solref = list(material.solref)
+            for field in ("condim", "contype", "conaffinity", "friction", "solref"):
+                if field in material:
+                    setattr(geom, field, material[field])
             if collision_condim is not None:
                 geom.condim = collision_condim
             if collision_priority is not None:

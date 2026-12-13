@@ -103,20 +103,28 @@ From the repository root, start the eight-GPU launcher with the desired profile.
 
 ```bash
 ./scripts/train_casbot02_profile.sh g1    # 30% lie-down resets, runs/casbot02_fb_g1_lie30
-./scripts/train_casbot02_profile.sh rp1   #  0% lie-down resets, runs/casbot02_fb_rp1_lie0
+./scripts/train_casbot02_profile.sh rp1   #  0%, BF16, runs/casbot02_fb_rp1_lie0_384m_seed52
 ./scripts/train_casbot02_profile.sh g1_release  # 30%, BF16, runs/casbot02_fb_g1_release_lie30
 ./scripts/train_casbot02_profile.sh rpo   #  0% lie-down resets, runs/casbot02_fb_rpo_lie0
 ```
 
 The launcher passes `--robot casbot02 --training-profile <profile>`.
 All four use the Casbot02 motion library and CPU8 nominal joint gains.
-The G1, RP1 and G1 release comparison launchers use seed 4728,
-192M global steps and 2,560,000 replay transitions per GPU. The published
-Unitree G1 run used 5,120,000 transitions per GPU.
-The RP1.3 profile applies its environment and FB reward weights, domain randomization and 0–2 physics-step command delay.
+The G1 and G1 release comparison launchers use seed 4728 and 192M global steps.
+The G1, G1 release and RP1 launchers use 2,560,000 replay transitions per GPU.
+The published Unitree G1 run used 5,120,000 transitions per GPU.
+The Casbot02 RP1 profile inherits the official RP1.3 FB settings and schedule, including
+BF16 updates, a discriminator learning rate of 2e-6, seed 52 and 384M global steps.
+Tracking evaluation starts after 3,276,800 steps and repeats at that interval. Its EMD
+priorities use a scale of 1.5. Model checkpoints are due every 16,384,000 steps.
+The profile applies RP1.3 rewards, domain randomization and a 0–2 physics-step command delay.
+It multiplies the Actor output by 8, clips it to ±8 and applies a fixed 0.4 rad per unit
+to all 27 joints. At full Actor output the target offset from the default pose is ±3.2 rad.
+All Casbot02 collision geoms use RP1.3's solref of (0.01, 1) in this training scene.
+The solver uses a tolerance of 1e-6.
 In this Casbot02 profile, all 27 joints have nominal dry friction of 0.01 N·m. Each environment samples 0.008–0.012 N·m per joint at startup.
 Its rated-speed and rated-torque penalties use [Casbot02 motor ratings](../configs/robots/casbot02_rated_motors.yaml).
-The G1, RP1 and G1 release profiles use the same Casbot02 solver and observation history. The existing
+The G1, RP1 and G1 release profiles use the same Casbot02 observation history. The existing
 `scripts/train_casbot02_no_lie_down.sh` selects G1 rewards with 0% lie-down resets.
 
 The [g1_release profile](../configs/profiles/casbot02_g1_release.yaml) is based on the
