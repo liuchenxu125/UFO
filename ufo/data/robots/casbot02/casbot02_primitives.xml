@@ -102,6 +102,7 @@
                 </body>
               </body>
               <geom name="left_shin_collision" class="primitive_collision" type="capsule" size="0.046" fromto="0.014 0 -0.005 0.018 0 -0.395" />
+              <geom name="left_kneecap_collision" class="primitive_collision" type="capsule" size="0.023" fromto="0.055 -0.010 0.004 0.055 0.010 0.004" />
             </body>
             <geom name="left_thigh_collision" class="primitive_collision" type="capsule" size="0.056" fromto="0.002 0 -0.060 -0.016 0 -0.275" />
           </body>
@@ -143,6 +144,7 @@
                 </body>
               </body>
               <geom name="right_shin_collision" class="primitive_collision" type="capsule" size="0.046" fromto="0.014 0 -0.005 0.018 0 -0.395" />
+              <geom name="right_kneecap_collision" class="primitive_collision" type="capsule" size="0.023" fromto="0.055 -0.010 0.004 0.055 0.010 0.004" />
             </body>
             <geom name="right_thigh_collision" class="primitive_collision" type="capsule" size="0.056" fromto="0.002 0 -0.060 -0.016 0 -0.275" />
           </body>
@@ -190,7 +192,8 @@
                       <inertial pos="-0.0011269 0.00026424 -0.027639" mass="0.11076" fullinertia="9.193E-05 0.00019499 0.00013457 1.1E-06 -1.57E-06 -5.1E-07" />
                       <joint name="upper_left_7_joint" pos="0 0 0" axis="1 0 0" range="-1.0472 1.5708" armature="0.0245" frictionloss="0" damping="0" />
                       <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.79216 0.81961 0.93333 1" mesh="left_wrist_roll_link" />
-                      <geom name="left_hand_collision" class="primitive_collision" type="capsule" size="0.026" fromto="0 0 -0.025 0 0 -0.042" />
+                      <!-- Keep the distal cap at the handless wrist end, local Z = -0.068 m. -->
+                      <geom name="left_hand_collision" class="primitive_collision" type="capsule" size="0.032" fromto="0 0 -0.019 0 0 -0.036" />
                     </body>
                   </body>
                 </body>
@@ -228,7 +231,7 @@
                       <inertial pos="0.0020498 0.00015117 -0.02908" mass="0.10176" fullinertia="8.585E-05 0.00017694 0.00012118 6.3E-07 -7.22E-06 -2.9E-07" />
                       <joint name="upper_right_7_joint" pos="0 0 0" axis="1 0 0" range="-1.5708 1.0472" damping="0" frictionloss="0" armature="0.0245" />
                       <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.79216 0.81961 0.93333 1" mesh="right_wrist_roll_link" />
-                      <geom name="right_hand_collision" class="primitive_collision" type="capsule" size="0.026" fromto="0 0 -0.025 0 0 -0.042" />
+                      <geom name="right_hand_collision" class="primitive_collision" type="capsule" size="0.032" fromto="0 0 -0.019 0 0 -0.036" />
                     </body>
                   </body>
                 </body>

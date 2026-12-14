@@ -122,8 +122,23 @@ It multiplies the Actor output by 8, clips it to ±8 and applies a fixed 0.4 rad
 to all 27 joints. At full Actor output the target offset from the default pose is ±3.2 rad.
 All Casbot02 collision geoms use RP1.3's solref of (0.01, 1) in this training scene.
 The solver uses a tolerance of 1e-6.
-In this Casbot02 profile, all 27 joints have nominal dry friction of 0.01 N·m. Each environment samples 0.008–0.012 N·m per joint at startup.
-Its rated-speed and rated-torque penalties use [Casbot02 motor ratings](../configs/robots/casbot02_rated_motors.yaml).
+The RP1 profile uses `RoboPartyActuator` for all 27 joints with Casbot02's original
+PD gains, peak torques and reflected inertias. Dry friction is 0.1 N·m per joint,
+scaled by 0.8–1.2 at startup to give 0.08–0.12 N·m. Passive viscous damping is
+0.02 N·m·s/rad at the hips, knees and waist and 0.01 at the ankles and arms.
+The [ENCOS motor settings](../configs/robots/casbot02_rated_motors.yaml) keep the
+reward thresholds separate from the estimated torque roll-off speeds.
+
+| Motor | Peak torque (N·m) | Roll-off starts (rad/s) | Zero drive torque (rad/s) |
+| --- | ---: | ---: | ---: |
+| 10020-12 | 150 | 10.577 | 14 |
+| 6416 | 120 | 8.482 | 12.566 |
+| 4315 | 75 | 9.739 | 12.2 |
+| 4310 | 36 | 4.922 | 9.3 |
+
+Use a fresh `--work-dir` for a new run if the previous RP1 directory contains
+a checkpoint trained with `builtin_position`.
+
 The G1, RP1 and G1 release profiles use the same Casbot02 observation history. The existing
 `scripts/train_casbot02_no_lie_down.sh` selects G1 rewards with 0% lie-down resets.
 

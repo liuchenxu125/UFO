@@ -68,6 +68,7 @@ def apply_casbot02_profile(robot: RobotTrainingSpec, profile: str) -> RobotTrain
     rp1 = OmegaConf.to_container(OmegaConf.load(builtin_robot_config("rp1")).training, resolve=True)
     rp1_task = rp1["task_overrides"]
     control = rp1["control"]
+    actuator = casbot02_rp1_actuator(robot, rp1["actuator"])
     task = {
         **robot.task_overrides,
         "rewards": rp1_task["rewards"],
@@ -84,7 +85,8 @@ def apply_casbot02_profile(robot: RobotTrainingSpec, profile: str) -> RobotTrain
         action_rescale=control["action_rescale"],
         action_clip_value=control["action_clip_value"],
         normalize_action_to=control["normalize_action_to"],
-        actuator=casbot02_rp1_actuator(robot, rp1["actuator"]),
+        actuator=actuator,
+        velocity_limits=[actuator["joints"][name]["velocity_limit"] for name in robot.robot.control_joint_names],
         # Contact time constant and damping ratio from rp1_24dof.xml.
         collision_material={"solref": [0.01, 1.0]},
     )

@@ -525,7 +525,7 @@ def builtin_robot_config(name: str) -> Path:
     return Path(__file__).resolve().parents[2] / BUILTIN_ROBOTS[name][0]
 
 
-def _casbot02_rated_actuator(spec: RobotTrainingSpec) -> dict[str, Any]:
+def _casbot02_rated_actuator(spec: RobotTrainingSpec, *, use_rp1_curve: bool = False) -> dict[str, Any]:
     """Attach the ENCOS output-shaft ratings to a copy of the Casbot02 motors."""
     ratings = OmegaConf.load(builtin_robot_config("casbot02").with_name("casbot02_rated_motors.yaml"))
     names = spec.robot.control_joint_names
@@ -534,6 +534,12 @@ def _casbot02_rated_actuator(spec: RobotTrainingSpec) -> dict[str, Any]:
     actuator = deepcopy(spec.actuator)
     for name in names:
         motor = actuator["joints"][name]
+        if use_rp1_curve:
+            curve = ratings[name].rp1
+            motor["keep_velocity"] = float(curve.keep_velocity)
+            motor["velocity_limit"] = float(curve.get("velocity_limit", motor["velocity_limit"]))
+            if not 0 < motor["keep_velocity"] < motor["velocity_limit"] < math.inf:
+                raise ValueError(f"Invalid Casbot02 RP1 torque-speed curve for {name}")
         effort = float(ratings[name].rated_effort)
         speed = float(ratings[name].rated_speed_rpm) * (math.tau / 60.0)
         if not (0 < effort <= motor["effort_limit"] and 0 < speed <= motor["velocity_limit"]):
@@ -543,12 +549,20 @@ def _casbot02_rated_actuator(spec: RobotTrainingSpec) -> dict[str, Any]:
 
 
 def casbot02_rp1_actuator(spec: RobotTrainingSpec, rp1_actuator: dict[str, Any]) -> dict[str, Any]:
-    """Apply the Casbot02 RP1 profile's dry friction, rating thresholds and command delay."""
-    actuator = _casbot02_rated_actuator(spec)
-    for motor in actuator["joints"].values():
-        motor["friction"] = 0.01
-    for key in ("min_delay", "max_delay"):
+    """Use RP1.3 motor dynamics and friction with Casbot02's ENCOS torque-speed curves."""
+    actuator = _casbot02_rated_actuator(spec, use_rp1_curve=True)
+    for key in ("model", "min_delay", "max_delay"):
         actuator[key] = rp1_actuator[key]
+    ankles = set(spec.left_ankle_dof_names + spec.right_ankle_dof_names)
+    for name, motor in actuator["joints"].items():
+        if name in ankles:
+            reference = "left_ankle_pitch_joint"
+        elif name.startswith("upper_"):
+            reference = "left_shoulder_pitch_joint"
+        else:
+            reference = "left_hip_pitch_joint"
+        for key in ("friction", "viscous_friction"):
+            motor[key] = rp1_actuator["joints"][reference][key]
     return actuator
 
 
