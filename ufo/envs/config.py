@@ -165,6 +165,25 @@ def _action_target_scale(config) -> torch.Tensor:
     return torch.tensor(_action_target_scale_values(config), dtype=torch.float32)
 
 
+def velocity_feedforward_deployment(env_config, task=None) -> dict[str, Any]:
+    """Use the run snapshot for export and for checking deployed control settings."""
+    training = env_config.robot_training
+    actuator = training.get("actuator", {})
+    if "velocity_feedforward" not in actuator:
+        return {}
+    from .actuators import velocity_feedforward_values
+
+    if task is None:
+        task = resolve_task_config(env_config, 1)
+    names = list(task.robot.dof_names)
+    gains = velocity_feedforward_values(actuator, names)
+    sim = task.simulator.config.sim
+    return {
+        "joint_velocity_feedforward": dict(zip(names, gains, strict=True)),
+        "velocity_feedforward_dt": int(sim.control_decimation) / float(sim.fps),
+    }
+
+
 def _small_random_quaternions(n: int, max_angle: float, device: str) -> torch.Tensor:
     axis = torch.randn((n, 3), device=device)
     axis = axis / torch.clamp(torch.norm(axis, dim=1, keepdim=True), min=1.0e-6)
@@ -274,7 +293,7 @@ def make_mjlab_ufo_env_cfg(
     damping = _to_float_dict(config.robot.control.damping)
     effort_scale = float(getattr(config.robot, "dof_effort_limit_scale", 1.0))
     bfm_effort_limits = [float(x) for x in _to_list(config.robot.dof_effort_limit_list)]
-    from .actuators import RoboPartyActuatorCfg, _actuator_params_from_training
+    from .actuators import RoboPartyActuatorCfg, _actuator_params_from_training, velocity_feedforward_values
 
     actuator_source, actuator_params = _actuator_params_from_training(dof_names, robot_training)
     effort_limits = actuator_params["effort_limit"]
@@ -393,7 +412,14 @@ def make_mjlab_ufo_env_cfg(
         entity_name="robot", actuator_names=dof_names, preserve_order=True,
         scale=action_scale, use_default_offset=True,
     )
-    if config.domain_rand.get("randomize_torque_rfi", False):
+    gains = velocity_feedforward_values(actuator_settings, dof_names)
+    if gains is not None:
+        from .control_randomization import VelocityFeedforwardActionCfg
+
+        if config.domain_rand.get("randomize_torque_rfi", False):
+            raise ValueError("Velocity feedforward and torque RFI require different MJLab action terms")
+        position_action = VelocityFeedforwardActionCfg(**action_cfg, gains=dict(zip(dof_names, gains, strict=True)))
+    elif config.domain_rand.get("randomize_torque_rfi", False):
         from .control_randomization import TorqueRfiActionCfg
 
         position_action = TorqueRfiActionCfg(

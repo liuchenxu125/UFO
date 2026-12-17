@@ -4,10 +4,31 @@ from __future__ import annotations
 
 import typing as tp
 from dataclasses import dataclass
+from math import isfinite
 from typing import Any
 
 import torch
 from mjlab.actuator import DcMotorActuator, DcMotorActuatorCfg
+
+
+def velocity_feedforward_values(
+    actuator_settings: tp.Mapping[str, Any], dof_names: tp.Sequence[str]
+) -> list[float] | None:
+    """Resolve the saved per-joint gains in the caller's joint order."""
+    if "velocity_feedforward" not in actuator_settings:
+        return None
+    if actuator_settings.get("model") != "roboparty":
+        raise ValueError("velocity_feedforward requires the roboparty actuator")
+    gains = actuator_settings["velocity_feedforward"]
+    if not isinstance(gains, tp.Mapping) or len(set(dof_names)) != len(dof_names) or set(gains) != set(dof_names):
+        raise ValueError("velocity_feedforward must specify every controlled joint exactly once")
+    values = []
+    for name in dof_names:
+        value = gains[name]
+        if type(value) not in (int, float) or not isfinite(value) or not 0 <= value <= 1:
+            raise ValueError(f"velocity_feedforward[{name}] must be a finite number in [0, 1]")
+        values.append(float(value))
+    return values
 
 
 @dataclass(kw_only=True)

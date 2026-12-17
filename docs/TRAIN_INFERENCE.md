@@ -104,14 +104,15 @@ From the repository root, start the eight-GPU launcher with the desired profile.
 ```bash
 ./scripts/train_casbot02_profile.sh g1    # 30% lie-down resets, runs/casbot02_fb_g1_lie30
 ./scripts/train_casbot02_profile.sh rp1   #  0%, BF16, runs/casbot02_fb_rp1_lie0_384m_seed52
+./scripts/train_casbot02_profile.sh rp1_ff  # Kinora Z10, runs/casbot02_fb_rp1_ff05_z10_384m_seed52
 ./scripts/train_casbot02_profile.sh g1_release  # 30%, BF16, runs/casbot02_fb_g1_release_lie30
 ./scripts/train_casbot02_profile.sh rpo   #  0% lie-down resets, runs/casbot02_fb_rpo_lie0
 ```
 
 The launcher passes `--robot casbot02 --training-profile <profile>`.
-All four use the Casbot02 motion library and CPU8 nominal joint gains.
+All five use Casbot02 motions and CPU8 nominal joint gains.
 The G1 and G1 release comparison launchers use seed 4728 and 192M global steps.
-The G1, G1 release and RP1 launchers use 2,560,000 replay transitions per GPU.
+The G1, G1 release, RP1 and RP1 FF launchers use 2,560,000 replay transitions per GPU.
 The published Unitree G1 run used 5,120,000 transitions per GPU.
 The Casbot02 RP1 profile inherits the official RP1.3 FB settings and schedule, including
 BF16 updates, a discriminator learning rate of 2e-6, seed 52 and 384M global steps.
@@ -128,6 +129,23 @@ scaled by 0.8–1.2 at startup to give 0.08–0.12 N·m. Passive viscous damping
 0.02 N·m·s/rad at the hips, knees and waist and 0.01 at the ankles and arms.
 The [ENCOS motor settings](../configs/robots/casbot02_rated_motors.yaml) keep the
 reward thresholds separate from the estimated torque roll-off speeds.
+
+The `rp1_ff` launcher uses the Kinora dataset `ufo/data/lafan_casbot02_50hz_10s.pkl`
+and the same 384M-step RP1 schedule with a latent update interval of 10.
+It adds [scaled velocity feedforward](https://arxiv.org/pdf/2602.11321#page=6)
+to the PD controller. Every 20 ms the controller computes
+`dq_des = 0.5 * (q_des[t] - q_des[t-1]) / 0.02` from the Actor's scaled
+position targets for hips, knees and arms (22 joints). Both ankles
+(`leg_l5_joint`, `leg_l6_joint`, `leg_r5_joint`, `leg_r6_joint`) and
+`waist_yaw_joint` keep zero target velocity and their usual damping.
+The first command after each reset uses zero target velocity. Position and
+velocity targets are held for four physics steps and share the same motor delay.
+
+Use a separate run directory and export with the saved environment configuration.
+The Actor's `.deploy.yaml` and both networks' `.meta.json` files carry
+`joint_velocity_feedforward` and `velocity_feedforward_dt` for this profile.
+The deployment controller must implement this command calculation outside ONNX.
+Older profiles omit both fields and continue to use zero target velocity.
 
 | Motor | Peak torque (N·m) | Roll-off starts (rad/s) | Zero drive torque (rad/s) |
 | --- | ---: | ---: | ---: |

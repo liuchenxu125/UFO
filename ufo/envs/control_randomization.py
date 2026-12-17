@@ -1,4 +1,4 @@
-"""Policy-frame command delay and physics-substep joint force randomization."""
+"""Policy-frame motor commands and physics-substep joint force randomization."""
 
 from dataclasses import dataclass
 from math import isfinite
@@ -33,6 +33,45 @@ class PolicyActionDelay:
         read_slots = (self.write_slot - self.lags) % len(self.history)
         self.write_slot = (self.write_slot + 1) % len(self.history)
         return self.history[read_slots, self.env_ids]
+
+
+@dataclass(kw_only=True)
+class VelocityFeedforwardActionCfg(JointPositionActionCfg):
+    gains: dict[str, float]
+
+    def build(self, env):
+        return VelocityFeedforwardAction(self, env)
+
+
+class VelocityFeedforwardAction(JointPositionAction):
+    """Differentiate position targets once per policy step, before motor delay."""
+
+    def __init__(self, cfg: VelocityFeedforwardActionCfg, env):
+        super().__init__(cfg, env)
+        self._gain_per_second = self.raw_action.new_tensor([cfg.gains[name] for name in self.target_names]) / env.step_dt
+        self._prev_target = torch.zeros_like(self.raw_action)
+        self._velocity_target = torch.zeros_like(self.raw_action)
+        self._has_previous = torch.zeros_like(self.raw_action[:, :1], dtype=torch.bool)
+
+    def process_actions(self, actions: torch.Tensor) -> None:
+        super().process_actions(actions)
+        # These are scaled, offset and clipped joint angles, in radians.
+        self._velocity_target.copy_(torch.where(
+            self._has_previous, (self._processed_actions - self._prev_target) * self._gain_per_second, 0.0
+        ))
+        self._prev_target.copy_(self._processed_actions)
+        self._has_previous.fill_(True)
+
+    def apply_actions(self) -> None:
+        super().apply_actions()
+        self._entity.set_joint_velocity_target(self._velocity_target, joint_ids=self.target_ids)
+
+    def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+        super().reset(env_ids)
+        rows = slice(None) if env_ids is None else env_ids
+        self._has_previous[rows] = False
+        self._prev_target[rows] = 0
+        self._velocity_target[rows] = 0
 
 
 @dataclass(kw_only=True)

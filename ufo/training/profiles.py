@@ -6,7 +6,13 @@ from omegaconf import OmegaConf
 
 from ufo.tools.robot_config import RobotTrainingSpec, builtin_robot_config, casbot02_rp1_actuator, casbot02_rpo_actuator
 
-CASBOT02_PROFILES = {"g1": "g1_lie30", "rp1": "rp1_lie0_384m_seed52", "g1_release": "g1_release_lie30", "rpo": "rpo_lie0"}
+CASBOT02_PROFILES = {
+    "g1": "g1_lie30",
+    "rp1": "rp1_lie0_384m_seed52",
+    "rp1_ff": "rp1_ff05_z10_384m_seed52",
+    "g1_release": "g1_release_lie30",
+    "rpo": "rpo_lie0",
+}
 
 
 def apply_casbot02_profile(robot: RobotTrainingSpec, profile: str) -> RobotTrainingSpec:
@@ -69,6 +75,14 @@ def apply_casbot02_profile(robot: RobotTrainingSpec, profile: str) -> RobotTrain
     rp1_task = rp1["task_overrides"]
     control = rp1["control"]
     actuator = casbot02_rp1_actuator(robot, rp1["actuator"])
+    if profile == "rp1_ff":
+        # Both ankle axes on each leg and the waist keep zero target velocity.
+        gains = {f"leg_{side}{i}_joint": 0.5 if i <= 4 else 0.0 for side in ("l", "r") for i in range(1, 7)}
+        gains["waist_yaw_joint"] = 0.0
+        gains.update({f"upper_{side}_{i}_joint": 0.5 for side in ("left", "right") for i in range(1, 8)})
+        if set(gains) != set(robot.robot.control_joint_names):
+            raise ValueError("rp1_ff requires the Casbot02 27-DoF joint layout")
+        actuator["velocity_feedforward"] = gains
     task = {
         **robot.task_overrides,
         "rewards": rp1_task["rewards"],

@@ -406,7 +406,9 @@ def _verify_backward_encoder_onnx(
 def _deployment_contract(model, env_config) -> dict[str, Any]:
     from omegaconf import OmegaConf
 
-    from ufo.envs.config import _action_target_scale_values, _match_joint_value, resolve_task_config
+    from ufo.envs.config import (
+        _action_target_scale_values, _match_joint_value, resolve_task_config, velocity_feedforward_deployment,
+    )
 
     task = resolve_task_config(env_config, 1)
     names = list(task.robot.dof_names)
@@ -437,6 +439,7 @@ def _deployment_contract(model, env_config) -> dict[str, Any]:
         "action_rescale": float(task.robot.control.normalize_action_to),
         "joint_kp": {name: _match_joint_value(name, task.robot.control.stiffness) for name in names},
         "joint_kd": {name: _match_joint_value(name, task.robot.control.damping) for name in names},
+        **velocity_feedforward_deployment(env_config, task),
     }
     return {
         "deployment": deployment,
@@ -452,6 +455,10 @@ def _deployment_contract(model, env_config) -> dict[str, Any]:
 
 def export_policy_model(model: torch.nn.Module, output_dir: Path, robot_training: Any, *, env_config=None) -> dict[str, Any]:
     contract = _deployment_contract(model, env_config) if env_config is not None else None
+    if "velocity_feedforward" in getattr(robot_training, "actuator", {}):
+        expected = robot_training.actuator["velocity_feedforward"]
+        if contract is None or contract["deployment"].get("joint_velocity_feedforward") != expected:
+            raise ValueError("Velocity feedforward export requires the matching saved env_config")
     output_dir.mkdir(parents=True, exist_ok=True)
     model_name = model.__class__.__name__
     output_name = f"{model_name}.onnx"
@@ -497,6 +504,8 @@ def export_tracking_onnx(model: torch.nn.Module, output_dir: Path, robot_trainin
     try:
         export_backward_encoder_from_model(model, output_dir / "backward_encoder.onnx")
         if env_config is not None:
+            if "joint_velocity_feedforward" in metadata["deployment"]:
+                metadata["actor_sha256"] = metadata["onnx_sha256"]
             metadata["onnx_sha256"] = hashlib.sha256((output_dir / "backward_encoder.onnx").read_bytes()).hexdigest()
             (output_dir / "backward_encoder.meta.json").write_text(json.dumps(metadata, indent=2) + "\n")
     except UnsupportedBackwardEncoderExport as exc:
