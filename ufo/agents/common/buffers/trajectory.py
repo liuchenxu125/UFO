@@ -39,7 +39,47 @@ def _gather_transitions(buffer, indices):
     return output
 
 
-class ExpertTrajectoryBuffer:
+class ExpertSequenceSampler:
+    """Shared trajectory selection, including per-motion priorities and next-frame bounds."""
+
+    def _init_sampling(self):
+        self._sampling_trajectories = {}
+        self.priorities = torch.ones(len(self.lengths), device=self.device, dtype=torch.float32) / len(self.lengths)
+        self._get_idxs = torch.compile(get_idxs, mode="reduce-overhead")
+
+    def _sample_indices(self, batch_size: int, seq_length: int):
+        if batch_size < seq_length:
+            raise ValueError(
+                f"The batch-size must be bigger than the sequence length, got batch_size={batch_size} and seq_length={seq_length}."
+            )
+
+        if batch_size % seq_length != 0:
+            raise ValueError(
+                f"The batch-size must be divisible by the sequence length, got batch_size={batch_size} and seq_length={seq_length}."
+            )
+        offset = bool(self.output_key_tp1)
+        num_slices = batch_size // seq_length
+        lengths, starts, traj_idx = _sampling_trajectories(self, seq_length + offset)
+        if lengths.numel() == 0:
+            raise ValueError(f"No expert trajectory contains {seq_length + offset} consecutive frames")
+        return self._get_idxs(
+            seq_length=seq_length,
+            num_slices=num_slices,
+            lengths=lengths,
+            start_idx=starts,
+            storage_length=self.capacity,
+            priorities=self.priorities[traj_idx],
+            offset=int(offset),
+        )
+
+    def update_priorities(self, priorities: torch.Tensor, idxs: torch.Tensor) -> None:
+        """update priorities of trajectories"""
+        assert len(priorities) == len(self.priorities)
+        self.priorities[idxs] = priorities
+        self.priorities = self.priorities / torch.sum(self.priorities)
+
+
+class ExpertTrajectoryBuffer(ExpertSequenceSampler):
     def __init__(
         self,
         episodes: List[dict],
@@ -51,7 +91,6 @@ class ExpertTrajectoryBuffer:
         motion_id_key: Tuple[str] | str = "motion_id",
     ) -> None:
         self._is_full = True
-        self._sampling_trajectories = {}
         self.output_key_t = output_key_t
         self.output_key_tp1 = output_key_tp1
         self.seq_length = seq_length
@@ -99,40 +138,11 @@ class ExpertTrajectoryBuffer:
         self.start_idx, _, self.lengths = find_start_stop_traj(
             done.squeeze()[: len(self)], at_capacity=self._is_full, cursor=None
         )
-        # set priorities to match the number of trajectories
-        self.priorities = torch.ones(len(self.lengths), device=self.device, dtype=torch.float32) / len(self.lengths)
-        self._get_idxs = torch.compile(get_idxs, mode="reduce-overhead")
+        self._init_sampling()
 
     def sample(self, batch_size: int = 1, seq_length: int | None = None):
-        seq_length = seq_length or self.seq_length
-        if batch_size < seq_length:
-            raise ValueError(
-                f"The batch-size must be bigger than the sequence length, got batch_size={batch_size} and seq_length={seq_length}."
-            )
-
-        if batch_size % seq_length != 0:
-            raise ValueError(
-                f"The batch-size must be divisible by the sequence length, got batch_size={batch_size} and seq_length={seq_length}."
-            )
-        offset = bool(self.output_key_tp1)
-        num_slices = batch_size // seq_length
-        lengths, starts, traj_idx = _sampling_trajectories(self, seq_length + offset)
-        idxs = self._get_idxs(
-            seq_length=seq_length,
-            num_slices=num_slices,
-            lengths=lengths,
-            start_idx=starts,
-            storage_length=self.capacity,
-            priorities=self.priorities[traj_idx],
-            offset=int(offset),
-        )
+        idxs = self._sample_indices(batch_size, seq_length or self.seq_length)
         return _gather_transitions(self, idxs)
-
-    def update_priorities(self, priorities: torch.Tensor, idxs: torch.Tensor) -> None:
-        """update priorities of trajectories"""
-        assert len(priorities) == len(self.priorities)
-        self.priorities[idxs] = priorities
-        self.priorities = self.priorities / torch.sum(self.priorities)
 
     @property
     def capacity(self):

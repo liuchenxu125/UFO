@@ -91,6 +91,7 @@ def build_mjlab_config(
     data_mix_weights: list[float] | None = None,
     update_z_every_step: int | None = None,
     buffer_size: int = DEFAULT_BUFFER_SIZE,
+    lazy_expert: bool = False,
     disable_dr: bool = False,
     disable_obs_noise: bool = False,
     disable_lie_down_init: bool = False,
@@ -201,6 +202,7 @@ def build_mjlab_config(
         prioritization_min_val=0.5,
         prioritization_max_val=2.0,
         buffer_size=int(buffer_size),
+        lazy_expert=lazy_expert,
         use_wandb=use_wandb,
         wandb_ename=os.environ.get("WANDB_ENTITY"),
         wandb_gname=f"ufo_{agent}",
@@ -281,6 +283,7 @@ def run_train(args: argparse.Namespace, log_dir: Path) -> None:
         data_mix_weights=args.data_mix_weights,
         update_z_every_step=args.update_z_every_step,
         buffer_size=args.buffer_size,
+        lazy_expert=args.lazy_expert,
         disable_dr=bool(args.disable_dr),
         disable_obs_noise=bool(args.disable_obs_noise),
         disable_lie_down_init=args.disable_lie_down_init,
@@ -300,6 +303,7 @@ def run_train(args: argparse.Namespace, log_dir: Path) -> None:
         f"data_path={cfg.env.motion_data_path}, data_mix_weights={cfg.env.data_mix_weights}, "
         f"num_envs_per_rank={args.num_envs}, global_parallel_envs={args.num_envs * world_size}, "
         f"num_env_steps_global={args.num_env_steps}, buffer_size_per_rank={cfg.buffer_size}, "
+        f"lazy_expert={cfg.lazy_expert}, "
         f"num_agent_updates={cfg.num_agent_updates}, update_agent_every_local={cfg.update_agent_every}, "
         f"cartwheel_aux_safe={args.cartwheel_aux_safe}, lr_scale={args.lr_scale}, clip_grad_norm={args.clip_grad_norm}, "
         f"disable_dr={cfg.env.disable_domain_randomization}, disable_obs_noise={cfg.env.disable_obs_noise}, "
@@ -452,6 +456,10 @@ def parse_args() -> argparse.Namespace:
         help="Override latent update interval. Defaults to 10 for rp1_ff, rp1_half_penalty and TeCH, 100 for other FB runs.",
     )
     parser.add_argument("--buffer-size", type=int, default=DEFAULT_BUFFER_SIZE, help="Replay capacity per rank/GPU.")
+    parser.add_argument(
+        "--lazy-expert", action="store_true",
+        help="Compute sampled expert observations from the loaded motion library instead of caching every frame.",
+    )
     parser.add_argument(
         "--num-agent-updates",
         type=int,

@@ -3,7 +3,7 @@
 import numpy as np
 import torch
 
-from ufo.agents.common.buffers.trajectory import ExpertTrajectoryBuffer
+from ufo.agents.common.buffers.trajectory import ExpertSequenceSampler, ExpertTrajectoryBuffer
 from ufo.envs.observations import compute_humanoid_observations_max, scale_observation
 from ufo.math import quat_rotate_inverse
 
@@ -90,9 +90,62 @@ def get_goal_observation(env, motion_id: int, *, use_root_height_obs: bool = Fal
     )
 
 
-def load_expert_trajectories_from_motion_lib(env, agent_cfg, device="cpu"):
+class LazyMotionExpert(ExpertSequenceSampler):
+    """Keep only sampling indices on top of the MotionLib already used by resets and evaluation."""
+
+    def __init__(self, env, seq_length):
+        library = env._motion_lib
+        self.env = env
+        self.device = env.device
+        self.seq_length = seq_length
+        self.output_key_tp1 = ("observation",)
+        self.motion_ids = list(range(library._num_unique_motions))
+        self.file_names = list(library._motion_data_keys)
+        if not library.all_motions_loaded or not torch.equal(
+            library._curr_motion_ids, torch.arange(len(self.motion_ids), device=self.device)
+        ):
+            raise ValueError("Lazy experts require the complete MotionLib in dataset order")
+        # Same grid as _motion_times, including non-integer frame-rate ratios.
+        self.lengths = torch.ceil(library._motion_lengths / env.dt).long()
+        self.ends = self.lengths.cumsum(0)
+        self.start_idx = (self.ends - self.lengths).unsqueeze(1)
+        self.capacity = int(self.ends[-1])
+        self._init_sampling()
+
+    def __len__(self):
+        return self.capacity
+
+    def _observations(self, frames):
+        ids = torch.searchsorted(self.ends, frames, right=True)
+        times = (frames - self.start_idx[ids, 0]) * self.env.dt
+        motion = self.env._motion_lib.get_motion_state(ids, times)
+        pos = motion["dof_pos"] - self.env.default_dof_pos[0]
+        state, privileged = _motion_observations(
+            self.env, motion, pos, root_height_obs=self.env.config.obs.root_height_obs, use_obs_filter=True,
+        )
+        return {"state": state, "last_action": pos * 0, "privileged_state": privileged}
+
+    @torch.no_grad()
+    def sample(self, batch_size=1, seq_length=None):
+        length = seq_length or self.seq_length
+        selected = self._sample_indices(batch_size, length).reshape(-1, length)
+        # Each sequence needs L+1 states. Bound interpolation temporaries during long rollout sampling.
+        frames = torch.cat((selected, selected[:, -1:] + 1), dim=1).flatten()
+        parts = [self._observations(chunk) for chunk in frames.split(16384)]
+        current, following = {}, {}
+        for key in parts[0]:
+            values = parts[0][key] if len(parts) == 1 else torch.cat([part[key] for part in parts])
+            values = values.view(-1, length + 1, values.shape[-1])
+            current[key] = values[:, :-1].flatten(0, 1)
+            following[key] = values[:, 1:].flatten(0, 1)
+        return {"observation": current, "next": {"observation": following}}
+
+
+def load_expert_trajectories_from_motion_lib(env, agent_cfg, device="cpu", *, lazy=False):
     """Load expert trajectories directly from an environment motion library."""
     env._motion_lib.load_motions_for_training()
+    if lazy:
+        return LazyMotionExpert(env, agent_cfg.model.seq_length)
     episodes = []
     file_names = []
     for i in range(env._motion_lib._num_unique_motions):

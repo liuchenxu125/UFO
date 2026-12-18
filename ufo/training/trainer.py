@@ -288,7 +288,10 @@ class Trainer:
     def _prepare_replay_buffers(
         self,
     ):
-        expert_buffer = load_expert_trajectories_from_motion_lib(self.train_env._env, self.cfg.agent, device=self.cfg.buffer_device)
+        expert_buffer = load_expert_trajectories_from_motion_lib(
+            self.train_env._env, self.cfg.agent, device=self.cfg.buffer_device,
+            lazy=getattr(self.cfg, "lazy_expert", False),
+        )
         print("Allocating buffers")
         replay_buffer = {}
         checkpoint_dir = resolve_checkpoint_dir(self.work_dir / CHECKPOINT_DIR_NAME)

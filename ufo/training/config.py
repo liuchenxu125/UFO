@@ -50,6 +50,7 @@ class TrainConfig(BaseConfig):
 
     # Buffer
     buffer_size: int
+    lazy_expert: bool = False
 
     # WANDB
     use_wandb: bool = False
