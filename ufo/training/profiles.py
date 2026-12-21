@@ -11,8 +11,14 @@ CASBOT02_PROFILES = {
     "rp1": "rp1_lie0_384m_seed52",
     "rp1_ff": "rp1_ff05_z10_384m_seed52",
     "rp1_half_penalty": "rp1_half_penalty_z10_384m_seed52",
+    "rp1_half_action_rate": "rp1_half_action_rate_z10_384m_seed52",
     "g1_release": "g1_release_lie30",
     "rpo": "rpo_lie0",
+}
+
+_HALVED_PENALTIES = {
+    "rp1_half_penalty": ("penalty_action_rate", "action_jerk_l2", "joint_acc_l2"),
+    "rp1_half_action_rate": ("penalty_action_rate",),
 }
 
 
@@ -76,10 +82,10 @@ def apply_casbot02_profile(robot: RobotTrainingSpec, profile: str) -> RobotTrain
     rp1_task = rp1["task_overrides"]
     control = rp1["control"]
     actuator = casbot02_rp1_actuator(robot, rp1["actuator"])
-    if profile == "rp1_half_penalty":
+    if profile in _HALVED_PENALTIES:
         # The task and the FB auxiliary critic read separate copies of these weights.
         scales = rp1_task["rewards"]["reward_scales"]
-        for name in ("penalty_action_rate", "action_jerk_l2", "joint_acc_l2"):
+        for name in _HALVED_PENALTIES[profile]:
             scales[name] *= 0.5
             rp1["fb_agent_overrides"]["aux_rewards_scaling"][name] = scales[name]
     if profile == "rp1_ff":

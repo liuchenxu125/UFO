@@ -66,7 +66,7 @@ def canonical_agent_name(agent: str) -> str:
 
 def _default_update_z_every_step(agent: str, training_profile: str | None = None) -> int:
     canonical = canonical_agent_name(agent)
-    if training_profile in ("rp1_ff", "rp1_half_penalty") and canonical == "fb":
+    if training_profile in ("rp1_ff", "rp1_half_penalty", "rp1_half_action_rate") and canonical == "fb":
         return 10  # Match the Kinora Z10 baseline.
     return DEFAULT_TECH_UPDATE_Z_EVERY_STEP if canonical == "tech" else DEFAULT_FB_UPDATE_Z_EVERY_STEP
 
@@ -398,6 +398,7 @@ def parse_args() -> argparse.Namespace:
                         help="Casbot02 profiles: g1 (30%% lying), rp1 (0%%), rp1_ff (RP1 with 0.5 velocity feedforward), "
                              "rp1_half_penalty (half action-rate, action jerk and joint acceleration penalties, "
                              "no feedforward), "
+                             "rp1_half_action_rate (only the action-rate penalty halved, no feedforward), "
                              "g1_release (FB, BF16, 30%%), rpo (FB, BF16, 0%%).")
     robot_args = parser.add_mutually_exclusive_group()
     robot_args.add_argument("--robot", choices=tuple(BUILTIN_ROBOTS), help="Select a built-in robot (default: g1).")
@@ -453,7 +454,8 @@ def parse_args() -> argparse.Namespace:
         "--update-z-every-step",
         type=int,
         default=None,
-        help="Override latent update interval. Defaults to 10 for rp1_ff, rp1_half_penalty and TeCH, 100 for other FB runs.",
+        help="Override latent update interval. Defaults to 10 for rp1_ff, rp1_half_penalty, "
+             "rp1_half_action_rate and TeCH, 100 for other FB runs.",
     )
     parser.add_argument("--buffer-size", type=int, default=DEFAULT_BUFFER_SIZE, help="Replay capacity per rank/GPU.")
     parser.add_argument(

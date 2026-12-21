@@ -106,6 +106,7 @@ From the repository root, start the eight-GPU launcher with the desired profile.
 ./scripts/train_casbot02_profile.sh rp1   #  0%, BF16, runs/casbot02_fb_rp1_lie0_384m_seed52
 ./scripts/train_casbot02_profile.sh rp1_ff  # Kinora Z10, runs/casbot02_fb_rp1_ff05_z10_384m_seed52
 ./scripts/train_casbot02_profile.sh rp1_half_penalty  # Kinora Z10, runs/casbot02_fb_rp1_half_penalty_z10_384m_seed52
+./scripts/train_casbot02_profile.sh rp1_half_action_rate  # Kinora Z10, runs/casbot02_fb_rp1_half_action_rate_z10_384m_seed52
 ./scripts/train_casbot02_profile.sh g1_release  # 30%, BF16, runs/casbot02_fb_g1_release_lie30
 ./scripts/train_casbot02_profile.sh rpo   #  0% lie-down resets, runs/casbot02_fb_rpo_lie0
 ```
@@ -131,7 +132,7 @@ scaled by 0.8–1.2 at startup to give 0.08–0.12 N·m. Passive viscous damping
 The [ENCOS motor settings](../configs/robots/casbot02_rated_motors.yaml) keep the
 reward thresholds separate from the estimated torque roll-off speeds.
 
-The `rp1_half_penalty` and `rp1_ff` launchers use the Kinora dataset
+The `rp1_half_penalty`, `rp1_half_action_rate` and `rp1_ff` launchers use the Kinora dataset
 `ufo/data/lafan_casbot02_50hz_10s.pkl` and the same 384M-step RP1 schedule
 with a latent update interval of 10.
 
@@ -140,6 +141,10 @@ with zero target velocity. In both the task and the FB auxiliary reward it halve
 `penalty_action_rate` from −0.2 to −0.1, `action_jerk_l2` from −0.02 to −0.01
 and `joint_acc_l2` from −5e-7 to −2.5e-7.
 All other rewards, domain randomization and observation noise match the Z10 baseline.
+
+The `rp1_half_action_rate` profile halves only `penalty_action_rate` to −0.1 in
+both the task and the FB auxiliary reward. It keeps the original Z10 weights of
+−0.02 for `action_jerk_l2` and −5e-7 for `joint_acc_l2`. Velocity feedforward stays off.
 
 The `rp1_ff` profile adds [scaled velocity feedforward](https://arxiv.org/pdf/2602.11321#page=6)
 to the PD controller. Every 20 ms the controller computes

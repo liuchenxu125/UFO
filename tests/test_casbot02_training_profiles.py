@@ -38,24 +38,28 @@ def test_registered_runs_select_separate_directories(monkeypatch, profile, work_
     assert args.work_dir == work_dir
 
 
-def test_rp1_half_penalty_changes_only_three_z10_weights(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["train", "--robot", "casbot02", "--training-profile", "rp1_half_penalty"])
+@pytest.mark.parametrize(("profile", "weights"), [
+    ("rp1_half_penalty", {"penalty_action_rate": -0.1, "action_jerk_l2": -0.01, "joint_acc_l2": -2.5e-7}),
+    ("rp1_half_action_rate", {"penalty_action_rate": -0.1}),
+])
+def test_rp1_half_penalty_changes_only_selected_z10_weights(monkeypatch, profile, weights):
+    monkeypatch.setattr(sys, "argv", ["train", "--robot", "casbot02", "--training-profile", profile])
     args = parse_args()
-    assert args.work_dir == "runs/casbot02_fb_rp1_half_penalty_z10_384m_seed52"
+    assert args.work_dir == f"runs/casbot02_fb_{profile}_z10_384m_seed52"
     assert (args.seed, args.num_env_steps, args.update_z_every_step) == (52, 384_000_000, 10)
     baseline = _config(profile="rp1")
-    experiment = _config(profile="rp1_half_penalty")
+    experiment = _config(profile=profile)
     assert experiment.agent.train.update_z_every_step == 10
     assert "velocity_feedforward" not in experiment.env.robot_training["actuator"]
     expected = baseline.model_dump()
     expected["agent"]["train"]["update_z_every_step"] = 10
-    expected["tags"]["training_profile"] = "rp1_half_penalty"
-    expected["wandb_run_name"] = "casbot02_fb_rp1_half_penalty"
+    expected["tags"]["training_profile"] = profile
+    expected["wandb_run_name"] = f"casbot02_fb_{profile}"
     for scales in (expected["agent"]["aux_rewards_scaling"],
                    expected["env"]["task_overrides"]["rewards"]["reward_scales"]):
         assert (scales["penalty_action_rate"], scales["action_jerk_l2"]) == (-0.2, -0.02)
         assert scales["joint_acc_l2"] == -5e-7
-        scales.update(penalty_action_rate=-0.1, action_jerk_l2=-0.01, joint_acc_l2=-2.5e-7)
+        scales.update(weights)
     assert experiment.model_dump() == expected
     task = resolve_task_config(experiment.env, 2)
     for name in experiment.agent.aux_rewards:
@@ -220,6 +224,7 @@ def test_g1_release_uses_published_fb_weights_and_casbot02_motors():
     ("g1", "rp1"), ("g1", "g1_release"), ("rp1", "g1_release"),
     ("rp1", "rpo"), ("rpo", "g1_release"),
     ("rp1", "rp1_half_penalty"), ("rp1_ff", "rp1_half_penalty"),
+    ("rp1_half_penalty", "rp1_half_action_rate"),
 ])
 def test_cannot_resume_other_profiles_checkpoint(tmp_path, monkeypatch, saved, requested):
     data = tmp_path / "motions.pkl"
