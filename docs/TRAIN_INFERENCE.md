@@ -145,6 +145,8 @@ All other rewards, domain randomization and observation noise match the Z10 base
 The `rp1_half_action_rate` profile halves only `penalty_action_rate` to −0.1 in
 both the task and the FB auxiliary reward. It keeps the original Z10 weights of
 −0.02 for `action_jerk_l2` and −5e-7 for `joint_acc_l2`. Velocity feedforward stays off.
+This profile sets `soft_dof_pos_limit` to 0.95 for all 27 joints. The XML joint
+limits and the `limits_dof_pos` penalty weight of −10 stay unchanged.
 
 The `rp1_ff` profile adds [scaled velocity feedforward](https://arxiv.org/pdf/2602.11321#page=6)
 to the PD controller. Every 20 ms the controller computes

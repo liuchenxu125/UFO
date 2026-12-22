@@ -88,6 +88,8 @@ def apply_casbot02_profile(robot: RobotTrainingSpec, profile: str) -> RobotTrain
         for name in _HALVED_PENALTIES[profile]:
             scales[name] *= 0.5
             rp1["fb_agent_overrides"]["aux_rewards_scaling"][name] = scales[name]
+    if profile == "rp1_half_action_rate":
+        rp1_task["rewards"]["reward_limit"]["soft_dof_pos_limit"] = 0.95
     if profile == "rp1_ff":
         # Both ankle axes on each leg and the waist keep zero target velocity.
         gains = {f"leg_{side}{i}_joint": 0.5 if i <= 4 else 0.0 for side in ("l", "r") for i in range(1, 7)}

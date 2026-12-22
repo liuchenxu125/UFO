@@ -38,11 +38,11 @@ def test_registered_runs_select_separate_directories(monkeypatch, profile, work_
     assert args.work_dir == work_dir
 
 
-@pytest.mark.parametrize(("profile", "weights"), [
-    ("rp1_half_penalty", {"penalty_action_rate": -0.1, "action_jerk_l2": -0.01, "joint_acc_l2": -2.5e-7}),
-    ("rp1_half_action_rate", {"penalty_action_rate": -0.1}),
+@pytest.mark.parametrize(("profile", "weights", "soft_limit"), [
+    ("rp1_half_penalty", {"penalty_action_rate": -0.1, "action_jerk_l2": -0.01, "joint_acc_l2": -2.5e-7}, 0.90),
+    ("rp1_half_action_rate", {"penalty_action_rate": -0.1}, 0.95),
 ])
-def test_rp1_half_penalty_changes_only_selected_z10_weights(monkeypatch, profile, weights):
+def test_rp1_half_penalty_changes_only_selected_z10_rewards(monkeypatch, profile, weights, soft_limit):
     monkeypatch.setattr(sys, "argv", ["train", "--robot", "casbot02", "--training-profile", profile])
     args = parse_args()
     assert args.work_dir == f"runs/casbot02_fb_{profile}_z10_384m_seed52"
@@ -55,6 +55,9 @@ def test_rp1_half_penalty_changes_only_selected_z10_weights(monkeypatch, profile
     expected["agent"]["train"]["update_z_every_step"] = 10
     expected["tags"]["training_profile"] = profile
     expected["wandb_run_name"] = f"casbot02_fb_{profile}"
+    limits = expected["env"]["task_overrides"]["rewards"]["reward_limit"]
+    assert limits["soft_dof_pos_limit"] == 0.90
+    limits["soft_dof_pos_limit"] = soft_limit
     for scales in (expected["agent"]["aux_rewards_scaling"],
                    expected["env"]["task_overrides"]["rewards"]["reward_scales"]):
         assert (scales["penalty_action_rate"], scales["action_jerk_l2"]) == (-0.2, -0.02)
@@ -62,6 +65,7 @@ def test_rp1_half_penalty_changes_only_selected_z10_weights(monkeypatch, profile
         scales.update(weights)
     assert experiment.model_dump() == expected
     task = resolve_task_config(experiment.env, 2)
+    assert task.rewards.reward_limit.soft_dof_pos_limit == soft_limit
     for name in experiment.agent.aux_rewards:
         assert task.rewards.reward_scales[name] == experiment.agent.aux_rewards_scaling[name]
     assert _config(profile="rp1") == baseline
