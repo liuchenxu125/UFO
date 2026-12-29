@@ -71,6 +71,49 @@ def test_rp1_half_penalty_changes_only_selected_z10_rewards(monkeypatch, profile
     assert _config(profile="rp1") == baseline
 
 
+def test_kinora_half_mass_preserves_original_half_action_run(monkeypatch):
+    profile = "rp1_half_action_rate_half_mass"
+    monkeypatch.setattr(sys, "argv", ["train", "--robot", "casbot02", "--training-profile", profile])
+    args = parse_args()
+    assert args.work_dir == f"runs/casbot02_fb_{profile}_z10_384m_seed52"
+    assert (args.seed, args.num_env_steps, args.update_z_every_step) == (52, 384_000_000, 10)
+
+    baseline = _config(profile="rp1_half_action_rate")
+    expected = baseline.model_dump()
+    expected["tags"]["training_profile"] = profile
+    expected["wandb_run_name"] = f"casbot02_fb_{profile}"
+    task = expected["env"]["task_overrides"]
+    # The original half-action checkpoint used 0.90 before the soft95 experiment.
+    task["rewards"]["reward_limit"]["soft_dof_pos_limit"] = 0.90
+    dr = task["domain_rand"]
+    assert dr["link_mass_range"] == [0.8, 1.2]
+    assert dr["base_mass_range"] == [-2.0, 2.0]
+    dr.update(link_mass_range=[0.9, 1.1], base_mass_range=[-1.0, 1.0])
+    experiment = _config(profile=profile)
+    assert experiment.model_dump() == expected
+    assert _config(profile="rp1_half_action_rate") == baseline
+
+    env = experiment.env
+    cfg = resolve_task_config(env, 2)
+    assert cfg.domain_rand.mass_scale_inertia
+    scene = make_mjlab_ufo_env_cfg(cfg, num_envs=2, seed=52, mjcf_path=env.mjcf_path,
+                                   auto_reset=False, robot_training=env.robot_training)
+    robot = Entity(scene.scene.entities["robot"])
+    limbs = {name for name in robot.body_names if name.startswith(("left_", "right_"))}
+    assert len(limbs) == 26
+    for key, operation, ranges, bodies in (
+        ("random_link_mass", "scale", (0.9, 1.1), limbs),
+        ("random_base_mass", "add", (-1.0, 1.0), {"waist_yaw_link"}),
+    ):
+        event = scene.events[key]
+        assert event.mode == "startup"
+        assert event.params["operation"] == operation
+        assert event.params["ranges"] == ranges
+        asset = event.params["asset_cfg"]
+        asset.resolve({"robot": robot})
+        assert set(asset.body_names) == bodies
+
+
 def test_casbot02_kneecaps_share_shin_links_and_extend_along_local_y():
     model = mujoco.MjModel.from_xml_path(_config().env.mjcf_path)
     collision = (model.geom_contype != 0) | (model.geom_conaffinity != 0)
@@ -229,6 +272,7 @@ def test_g1_release_uses_published_fb_weights_and_casbot02_motors():
     ("rp1", "rpo"), ("rpo", "g1_release"),
     ("rp1", "rp1_half_penalty"), ("rp1_ff", "rp1_half_penalty"),
     ("rp1_half_penalty", "rp1_half_action_rate"),
+    ("rp1_half_action_rate", "rp1_half_action_rate_half_mass"),
 ])
 def test_cannot_resume_other_profiles_checkpoint(tmp_path, monkeypatch, saved, requested):
     data = tmp_path / "motions.pkl"

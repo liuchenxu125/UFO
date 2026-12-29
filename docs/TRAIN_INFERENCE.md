@@ -107,6 +107,7 @@ From the repository root, start the eight-GPU launcher with the desired profile.
 ./scripts/train_casbot02_profile.sh rp1_ff  # Kinora Z10, runs/casbot02_fb_rp1_ff05_z10_384m_seed52
 ./scripts/train_casbot02_profile.sh rp1_half_penalty  # Kinora Z10, runs/casbot02_fb_rp1_half_penalty_z10_384m_seed52
 ./scripts/train_casbot02_profile.sh rp1_half_action_rate  # Kinora Z10, runs/casbot02_fb_rp1_half_action_rate_z10_384m_seed52
+./scripts/train_casbot02_profile.sh rp1_half_action_rate_half_mass  # Kinora Z10, runs/casbot02_fb_rp1_half_action_rate_half_mass_z10_384m_seed52
 ./scripts/train_casbot02_profile.sh g1_release  # 30%, BF16, runs/casbot02_fb_g1_release_lie30
 ./scripts/train_casbot02_profile.sh rpo   #  0% lie-down resets, runs/casbot02_fb_rpo_lie0
 ```
@@ -132,7 +133,7 @@ scaled by 0.8–1.2 at startup to give 0.08–0.12 N·m. Passive viscous damping
 The [ENCOS motor settings](../configs/robots/casbot02_rated_motors.yaml) keep the
 reward thresholds separate from the estimated torque roll-off speeds.
 
-The `rp1_half_penalty`, `rp1_half_action_rate` and `rp1_ff` launchers use the Kinora dataset
+The `rp1_half_penalty`, `rp1_half_action_rate`, `rp1_half_action_rate_half_mass` and `rp1_ff` launchers use the Kinora dataset
 `ufo/data/lafan_casbot02_50hz_10s.pkl` and the same 384M-step RP1 schedule
 with a latent update interval of 10.
 
@@ -147,6 +148,13 @@ both the task and the FB auxiliary reward. It keeps the original Z10 weights of
 −0.02 for `action_jerk_l2` and −5e-7 for `joint_acc_l2`. Velocity feedforward stays off.
 This profile sets `soft_dof_pos_limit` to 0.95 for all 27 joints. The XML joint
 limits and the `limits_dof_pos` penalty weight of −10 stay unchanged.
+
+The `rp1_half_action_rate_half_mass` experiment uses the original
+`lcx_casbot02_kinora_updatez10_half_action_384` settings, including the 0.90
+soft position limit and −0.1 action-rate weight. At startup it scales limb
+masses by 0.9–1.1 (previously 0.8–1.2) and adds −1 to +1 kg to
+`waist_yaw_link` (previously −2 to +2 kg). Body inertia still scales with
+mass. The torso COM offset stays at ±0.04 m per axis.
 
 The `rp1_ff` profile adds [scaled velocity feedforward](https://arxiv.org/pdf/2602.11321#page=6)
 to the PD controller. Every 20 ms the controller computes

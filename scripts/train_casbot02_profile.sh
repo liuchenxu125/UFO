@@ -2,12 +2,12 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: $0 {g1|rp1|rp1_ff|rp1_half_penalty|rp1_half_action_rate|g1_release|rpo}" >&2
+  echo "Usage: $0 {g1|rp1|rp1_ff|rp1_half_penalty|rp1_half_action_rate|rp1_half_action_rate_half_mass|g1_release|rpo}" >&2
   exit 2
 }
 [[ $# -eq 1 ]] || usage
 case "$1" in
-  rp1_ff|rp1_half_penalty|rp1_half_action_rate)
+  rp1_ff|rp1_half_penalty|rp1_half_action_rate|rp1_half_action_rate_half_mass)
     args=(--buffer-size 2560000 --data-path ufo/data/lafan_casbot02_50hz_10s.pkl) ;;
   rp1) args=(--buffer-size 2560000) ;;
   g1|g1_release)

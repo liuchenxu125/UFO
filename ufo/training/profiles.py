@@ -12,6 +12,7 @@ CASBOT02_PROFILES = {
     "rp1_ff": "rp1_ff05_z10_384m_seed52",
     "rp1_half_penalty": "rp1_half_penalty_z10_384m_seed52",
     "rp1_half_action_rate": "rp1_half_action_rate_z10_384m_seed52",
+    "rp1_half_action_rate_half_mass": "rp1_half_action_rate_half_mass_z10_384m_seed52",
     "g1_release": "g1_release_lie30",
     "rpo": "rpo_lie0",
 }
@@ -19,7 +20,10 @@ CASBOT02_PROFILES = {
 _HALVED_PENALTIES = {
     "rp1_half_penalty": ("penalty_action_rate", "action_jerk_l2", "joint_acc_l2"),
     "rp1_half_action_rate": ("penalty_action_rate",),
+    "rp1_half_action_rate_half_mass": ("penalty_action_rate",),
 }
+
+CASBOT02_Z10_PROFILES = ("rp1_ff", *_HALVED_PENALTIES)
 
 
 def apply_casbot02_profile(robot: RobotTrainingSpec, profile: str) -> RobotTrainingSpec:
@@ -90,6 +94,13 @@ def apply_casbot02_profile(robot: RobotTrainingSpec, profile: str) -> RobotTrain
             rp1["fb_agent_overrides"]["aux_rewards_scaling"][name] = scales[name]
     if profile == "rp1_half_action_rate":
         rp1_task["rewards"]["reward_limit"]["soft_dof_pos_limit"] = 0.95
+    elif profile == "rp1_half_action_rate_half_mass":
+        # lcx_casbot02_kinora_updatez10_half_action_384 predates the soft95 run.
+        rp1_task["rewards"]["reward_limit"]["soft_dof_pos_limit"] = 0.90
+        rp1_task["domain_rand"].update(
+            link_mass_range=[0.9, 1.1],  # Multipliers around nominal limb mass.
+            base_mass_range=[-1.0, 1.0],  # Extra kg on waist_yaw_link.
+        )
     if profile == "rp1_ff":
         # Both ankle axes on each leg and the waist keep zero target velocity.
         gains = {f"leg_{side}{i}_joint": 0.5 if i <= 4 else 0.0 for side in ("l", "r") for i in range(1, 7)}
