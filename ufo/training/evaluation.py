@@ -11,6 +11,8 @@ from torch.utils._pytree import tree_map
 from tqdm import tqdm
 
 from ufo.agents.common.base import BaseConfig, BaseModel
+from ufo.math import wxyz_to_xyzw
+from ufo.motion.velocity import align_world_vector, heading_observation, heading_xy, velocity_observation, world_to_yaw
 
 
 def get_backward_observation(env, motion_id, include_last_action, velocity_multiplier: float = 1.0):
@@ -183,6 +185,53 @@ def group_assign_motions_to_envs_with_map(motion_ids, num_envs, device=None):
     return assigned, motion_to_envs
 
 
+class _VelocityTracking:
+    """Pair reference commands at t with the tracking latent from t+1."""
+
+    def __init__(self, references, motion_index, info):
+        # Keep one padded reference per clip. Replicated environments can have
+        # different initial headings, so rotation into the rollout frame is per lane.
+        self.reference = torch.nn.utils.rnn.pad_sequence(references, batch_first=True)
+        self.motion_index = motion_index
+        self.reference_anchor = self.reference[motion_index, 0, :2]
+        self.rollout_anchor = heading_xy(wxyz_to_xyzw(info["qpos"][:, 3:7]))
+        self.valid = torch.ones((len(motion_index), 1), dtype=torch.bool, device=motion_index.device)
+        self.errors = self.reference.new_empty(self.reference.shape[1], len(motion_index), 5)
+
+    def act(self, model, observation, info, context, step, frame):
+        target = self.reference[self.motion_index, frame]
+        heading = align_world_vector(target[:, :2], self.reference_anchor, self.rollout_anchor)
+        velocity = align_world_vector(target[:, 2:], self.reference_anchor, self.rollout_anchor)
+        current = heading_xy(wxyz_to_xyzw(info["qpos"][:, 3:7]))
+        heading_error = heading_observation(current, heading, self.valid)
+        actor_obs = {
+            **observation,
+            "heading": heading_error,
+            "velocity_command": velocity_observation(velocity, current, self.valid),
+        }
+        policy = model.actor(actor_obs, context, model.cfg.actor_std)
+        # Compare both the estimator and the reference against the pre-action
+        # state at t. Ground-truth velocity is never an input to the actor.
+        actual = info["qvel"][:, :3]
+        self.errors[step, :, :3] = policy.velocity_estimate.float() - world_to_yaw(actual, current)
+        self.errors[step, :, 3] = torch.linalg.vector_norm(velocity[:, :2] - actual[:, :2], dim=-1)
+        self.errors[step, :, 4] = torch.rad2deg(torch.atan2(heading_error[:, 1], 1 - heading_error[:, 0])).abs()
+        return policy.mean.float()
+
+    @staticmethod
+    def metrics(errors):
+        stats = {
+            "velocity_tracking_error_m_s": errors[:, 3].mean().item(),
+            "heading_tracking_error_deg": errors[:, 4].mean().item(),
+        }
+        for i, axis in enumerate("xyz"):
+            error = errors[:, i]
+            stats[f"velocity_estimator_mae_{axis}_m_s"] = error.abs().mean().item()
+            stats[f"velocity_estimator_rmse_{axis}_m_s"] = error.square().mean().sqrt().item()
+            stats[f"velocity_estimator_bias_{axis}_m_s"] = error.mean().item()
+        return stats
+
+
 @torch.no_grad()
 def _evaluate_motion_batch(motion_ids, agent, env: Any, disable_tqdm: bool = False, include_results_from_all_envs=False):
     model = agent if isinstance(agent, BaseModel) else agent._model
@@ -195,11 +244,16 @@ def _evaluate_motion_batch(motion_ids, agent, env: Any, disable_tqdm: bool = Fal
     num_envs = core.num_envs
     assigned, motion_to_envs = group_assign_motions_to_envs_with_map(motion_ids, num_envs)
     contexts, targets, joint_targets = {}, {}, {}
+    velocity_references = []
+    velocity_context = getattr(getattr(model, "cfg", None), "velocity_context", False) is True
     dof_states = torch.zeros((num_envs, core.num_dof, 2), device=core.device, dtype=core.dof_pos.dtype)
     root_states = torch.empty((num_envs, 13), device=core.device)
     for motion_id in motion_ids:
         obs, reference = get_backward_observation(core, motion_id, include_last_action=env.include_last_action)
         contexts[motion_id] = model.tracking_inference(tree_map(lambda x: x[1:], obs))
+        if velocity_context:
+            heading = heading_xy(reference["ref_body_rots"][:-1, 0])
+            velocity_references.append(torch.cat([heading, reference["ref_body_vels"][:-1, 0]], dim=-1))
         targets[motion_id] = {"state": obs["state"].cpu()}
         joint_targets[motion_id] = reference["dof_pos"].clone()
         env_ids = motion_to_envs[motion_id]
@@ -229,8 +283,9 @@ def _evaluate_motion_batch(motion_ids, agent, env: Any, disable_tqdm: bool = Fal
     training_episode_length = physics_cfg.episode_length_s
     physics_cfg.episode_length_s = max(training_episode_length, (max_length + 1) * core.dt)
     try:
-        observation, _ = env.reset(target_states={"dof_states": dof_states, "root_states": root_states}, to_numpy=False)
+        observation, info = env.reset(target_states={"dof_states": dof_states, "root_states": root_states}, to_numpy=False)
         assert torch.allclose(core.dof_pos, dof_states[..., 0])
+        commands = _VelocityTracking(velocity_references, env_motion_index, info) if velocity_context else None
 
         # Metrics consume only joint positions and the joint-position prefix of
         # state. Retain snapshots on device and transfer once after the rollout.
@@ -238,9 +293,13 @@ def _evaluate_motion_batch(motion_ids, agent, env: Any, disable_tqdm: bool = Fal
         observation_states = [observation["state"][..., :num_dofs].clone()]
         joint_positions = [core.dof_pos.clone()]
         for step in tqdm(range(max_length), desc="Tracking Evaluation", disable=disable_tqdm):
-            context = padded[env_motion_index, step % env_lengths]
-            action = agent.act(observation, context, mean=True)
-            observation, _, terminated, truncated, _ = env.step(action, to_numpy=False)
+            frame = step % env_lengths
+            context = padded[env_motion_index, frame]
+            if commands is None:
+                action = agent.act(observation, context, mean=True)
+            else:
+                action = commands.act(model, observation, info, context, step, frame)
+            observation, _, terminated, truncated, info = env.step(action, to_numpy=False)
             if torch.any(terminated | truncated):
                 raise RuntimeError("Tracking evaluation reset before the reference ended; refusing invalid metrics")
             observation_states.append(observation["state"][..., :num_dofs].clone())
@@ -249,6 +308,7 @@ def _evaluate_motion_batch(motion_ids, agent, env: Any, disable_tqdm: bool = Fal
         physics_cfg.episode_length_s = training_episode_length
     observation_states = torch.stack(observation_states).cpu()
     joint_positions = torch.stack(joint_positions)
+    velocity_errors = commands.errors.cpu() if commands is not None else None
 
     metrics = {}
     for motion_id, env_ids in motion_to_envs.items():
@@ -265,6 +325,8 @@ def _evaluate_motion_batch(motion_ids, agent, env: Any, disable_tqdm: bool = Fal
                 }
             )
             key, metric = next(iter(result.items()))
+            if velocity_errors is not None:
+                metric.update(_VelocityTracking.metrics(velocity_errors[: count - 1, env_id]))
             if include_results_from_all_envs:
                 metrics[f"{key}_repetition#{repetition}"] = metric
             else:

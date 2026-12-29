@@ -6,6 +6,7 @@
 import copy
 import math
 
+import gymnasium as gym
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -13,24 +14,58 @@ from torch import nn
 from torch.utils._pytree import tree_map
 
 from ufo.agents.common.base import BaseModel
+from ufo.agents.common.inputs import IdentityInputFilterConfig
 from ufo.agents.common.networks import (
     eval_mode,
     tree_get_batch_size,
 )
 
-from .config import FBcprAuxModelConfig
+from .config import VELOCITY_OBS_DIMS, FBcprAuxModelConfig
+
+
+def velocity_obs_space(obs_space: gym.spaces.Dict) -> gym.spaces.Dict:
+    """Extend the environment space without mutating it, including on checkpoint reload."""
+    spaces = dict(obs_space.spaces)
+    for name, dim in VELOCITY_OBS_DIMS.items():
+        if name in spaces and spaces[name].shape != (dim,):
+            raise ValueError(f"{name} must have shape ({dim},), got {spaces[name].shape}")
+        spaces.setdefault(name, gym.spaces.Box(-np.inf, np.inf, (dim,), dtype=np.float32))
+    return gym.spaces.Dict(spaces)
+
+
+class VelocityActor(nn.Module):
+    """Predict yaw-frame root velocity from deployable inputs, with a separate supervised loss."""
+
+    def __init__(self, obs_space, z_dim, action_dim, cfg):
+        super().__init__()
+        self.input_filter = cfg.input_filter.build(obs_space)
+        dim = self.input_filter.output_space.shape[0]
+        self.velocity_estimator = nn.Sequential(
+            nn.Linear(dim, 512), nn.ELU(), nn.Linear(512, 256), nn.ELU(), nn.Linear(256, 3)
+        )
+        policy_space = gym.spaces.Box(-np.inf, np.inf, (dim + 3,), dtype=np.float32)
+        policy_cfg = cfg.model_copy(update={"input_filter": IdentityInputFilterConfig()})
+        self.policy = policy_cfg.build(policy_space, z_dim, action_dim)
+
+    def forward(self, obs, z, std):
+        features = self.input_filter(obs)
+        estimate = self.velocity_estimator(features)
+        dist = self.policy(torch.cat((features, estimate.detach()), dim=-1), z, std)
+        dist.velocity_estimate = estimate
+        return dist
 
 
 class SharedCritic(nn.Module):
-    def __init__(self, disc, aux):
+    def __init__(self, disc, aux, head_names=("head_disc", "head_aux")):
         super().__init__()
         self.input_filter = disc.input_filter
         self.num_parallel = disc.num_parallel
         self.embed_z = disc.embed_z
         self.embed_sa = disc.embed_sa
         self.trunk = nn.Sequential(*list(disc.Fs.children())[:-1])
-        self.head_disc = disc.Fs[-1]
-        self.head_aux = aux.Fs[-1]
+        self.head_names = head_names
+        self.add_module(head_names[0], disc.Fs[-1])
+        self.add_module(head_names[1], aux.Fs[-1])
 
     def forward(self, obs, z, action):
         obs = self.input_filter(obs)
@@ -41,13 +76,15 @@ class SharedCritic(nn.Module):
         z_embed = self.embed_z(torch.cat([obs, z], dim=-1))
         sa_embed = self.embed_sa(torch.cat([obs, action], dim=-1))
         features = self.trunk(torch.cat([sa_embed, z_embed], dim=-1))
-        return self.head_disc(features), self.head_aux(features)
+        return getattr(self, self.head_names[0])(features), getattr(self, self.head_names[1])(features)
 
 
 class FBcprAuxModel(BaseModel):
     config_class = FBcprAuxModelConfig
 
     def __init__(self, obs_space, action_dim, cfg: FBcprAuxModelConfig):
+        if cfg.velocity_context:
+            obs_space = velocity_obs_space(obs_space)
         super().__init__(obs_space, action_dim, cfg)
         self.cfg: FBcprAuxModelConfig = cfg
         arch = self.cfg.archi
@@ -56,7 +93,10 @@ class FBcprAuxModel(BaseModel):
         # create networks
         self._backward_map = arch.b.build(obs_space, arch.z_dim)
         self._forward_map = arch.f.build(obs_space, arch.z_dim, action_dim)
-        self._actor = arch.actor.build(obs_space, arch.z_dim, action_dim)
+        if cfg.velocity_context:
+            self._actor = VelocityActor(obs_space, arch.z_dim, action_dim, arch.actor)
+        else:
+            self._actor = arch.actor.build(obs_space, arch.z_dim, action_dim)
         self._obs_normalizer = self.cfg.obs_normalizer.build(obs_space)
 
         self._discriminator = cfg.archi.discriminator.build(obs_space, cfg.archi.z_dim)
@@ -65,6 +105,13 @@ class FBcprAuxModel(BaseModel):
         if cfg.archi.shared_critic:
             self._critic = SharedCritic(self._critic, self._aux_critic)
             del self._aux_critic
+        if cfg.velocity_context:
+            context = arch.critic.model_copy(update={"hidden_layers": 3})
+            self._context_critic = SharedCritic(
+                context.build(obs_space, arch.z_dim, action_dim, output_dim=1),
+                context.build(obs_space, arch.z_dim, action_dim, output_dim=1),
+                head_names=("head_heading", "head_velocity"),
+            )
         self._aux_reward_normalizer = cfg.norm_aux_reward.build()
 
         self.train(False)
@@ -78,6 +125,8 @@ class FBcprAuxModel(BaseModel):
         self._target_critic = copy.deepcopy(self._critic)
         if not self.cfg.archi.shared_critic:
             self._target_aux_critic = copy.deepcopy(self._aux_critic)
+        if self.cfg.velocity_context:
+            self._target_context_critic = copy.deepcopy(self._context_critic)
 
     def _normalize(self, obs: torch.Tensor | dict[str, torch.Tensor]):
         with torch.no_grad(), eval_mode(self._obs_normalizer):

@@ -13,6 +13,7 @@ CASBOT02_PROFILES = {
     "rp1_half_penalty": "rp1_half_penalty_z10_384m_seed52",
     "rp1_half_action_rate": "rp1_half_action_rate_z10_384m_seed52",
     "rp1_half_action_rate_half_mass": "rp1_half_action_rate_half_mass_z10_384m_seed52",
+    "rp1_velocity": "rp1_velocity_kinora_384m_seed52",
     "g1_release": "g1_release_lie30",
     "rpo": "rpo_lie0",
 }
@@ -29,6 +30,12 @@ CASBOT02_Z10_PROFILES = ("rp1_ff", *_HALVED_PENALTIES)
 def apply_casbot02_profile(robot: RobotTrainingSpec, profile: str) -> RobotTrainingSpec:
     if robot.robot.name != "casbot02" or profile not in CASBOT02_PROFILES:
         raise ValueError(f"Unsupported training profile {profile!r} for robot {robot.robot.name!r}")
+    if profile == "rp1_velocity":
+        baseline = apply_casbot02_profile(robot, "rp1")
+        fb = baseline.fb_agent_overrides
+        return replace(baseline, fb_agent_overrides={
+            **fb, "model": {**fb.get("model", {}), "velocity_context": True},
+        })
     if profile == "g1":
         return replace(
             robot,

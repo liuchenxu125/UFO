@@ -168,6 +168,9 @@ class ReplayBuffer(DictBuffer):
         self.storage = None
         self._idx = 0
         self._is_full = False
+        # Transient successor of the newest velocity rollout, never saved as
+        # a dataclass field or as a second replay-sized latent array.
+        self.latest_next_z: torch.Tensor | None = None
         self._recompute_start_stop = True
         self._sampling_trajectories = {}
         self._get_idxs = torch.compile(get_idxs, mode="reduce-overhead", fullgraph=True)
@@ -184,7 +187,30 @@ class ReplayBuffer(DictBuffer):
         """Extend the buffer with new data.
         We use a dictionary representation for the storage."""
         super().extend(data)
+        self.latest_next_z = None
         self._recompute_start_stop = True
+
+    def _gather(self, indices):
+        output = _gather_transitions(self, indices)
+        aux = output.get("aux_rewards", {})
+        if "heading_context_continues" not in aux:
+            return output
+
+        # Transitions in each lane of the training ring are consecutive.
+        # Only the newest row lacks a stored successor; the collector supplies
+        # that row until the next append. Never follow it into the oldest row.
+        row, env = indices.long().unbind(-1)
+        newest = (row == (self._idx - 1) % self.capacity).unsqueeze(-1)
+        continues = aux["heading_context_continues"].bool()
+        next_z = self.storage["z"][(row + 1) % self.capacity, env]
+        if self.latest_next_z is None:
+            # The simulator is not resumed from the replay's final state.
+            continues = continues & ~newest
+            aux["heading_context_continues"] = continues
+        else:
+            next_z = torch.where(newest, self.latest_next_z[env], next_z)
+        output["next"]["z"] = torch.where(continues, next_z, output["z"])
+        return output
 
     def _update_trajectories(self) -> None:
         if self._recompute_start_stop:
@@ -233,7 +259,7 @@ class ReplayBuffer(DictBuffer):
             priorities=None,
             offset=int(offset),
         )
-        return _gather_transitions(self, idxs)
+        return self._gather(idxs)
 
     def get_full_buffer(self) -> Dict:
         """We assume to return transition based"""
@@ -245,7 +271,7 @@ class ReplayBuffer(DictBuffer):
         for start, length in zip(self.start_idx, self.lengths):
             indices = start.expand(int(length) - offset, -1).clone()
             indices[:, 0] = (start[0] + torch.arange(len(indices), device=self.device)) % self.capacity
-            slices.append(_gather_transitions(self, indices))
+            slices.append(self._gather(indices))
         return tree_concat(slices)
 
 

@@ -17,7 +17,11 @@ from torch import nn
 
 from ufo.agents.common.checkpoint import checkpoint_load_device, load_model_from_checkpoint_dir, resolve_checkpoint_dir
 
-_SUPPORTED_POLICY_ACTOR_INPUT_KEYS = ("state", "last_action", "history_actor")
+_VELOCITY_CONTEXT_LAYOUT = {
+    "heading": ("1-cos(target_yaw-current_yaw)", "sin(target_yaw-current_yaw)"),
+    "velocity_command": ("vx", "vy", "vz", "valid"),
+}
+_SUPPORTED_POLICY_ACTOR_INPUT_KEYS = ("state", "last_action", "history_actor", *_VELOCITY_CONTEXT_LAYOUT)
 
 
 def _as_actor_input_keys(raw_keys: Any) -> list[str]:
@@ -103,7 +107,7 @@ def _infer_policy_onnx_export_spec(inference_model: nn.Module, z_dim: int) -> di
             f"sum(actor_input_dims)={actor_input_dim}, output_space_dim={filter_output_dim}, "
             f"actor_input_dims={actor_input_dims}"
         )
-    return {
+    spec = {
         "actor_input_keys": actor_input_keys,
         "actor_input_dims": actor_input_dims,
         "z_dim": int(z_dim),
@@ -111,6 +115,14 @@ def _infer_policy_onnx_export_spec(inference_model: nn.Module, z_dim: int) -> di
         "actor_obs_dim": actor_input_dim + int(z_dim),
         "output_action_dim": _policy_output_action_dim(inference_model),
     }
+    if getattr(inference_model.cfg, "velocity_context", False):
+        for name, layout in _VELOCITY_CONTEXT_LAYOUT.items():
+            if actor_input_dims.get(name) != len(layout):
+                raise ValueError(f"Velocity policy requires a {len(layout)}-element {name} input")
+            spec[f"{name}_layout"] = list(layout)
+        spec.update(velocity_context=True, velocity_command_frame="current_root_yaw",
+                    velocity_estimator_inside_actor=True)
+    return spec
 
 
 def export_meta_policy_as_onnx(
@@ -407,7 +419,10 @@ def _deployment_contract(model, env_config) -> dict[str, Any]:
     from omegaconf import OmegaConf
 
     from ufo.envs.config import (
-        _action_target_scale_values, _match_joint_value, resolve_task_config, velocity_feedforward_deployment,
+        _action_target_scale_values,
+        _match_joint_value,
+        resolve_task_config,
+        velocity_feedforward_deployment,
     )
 
     task = resolve_task_config(env_config, 1)
@@ -430,6 +445,11 @@ def _deployment_contract(model, env_config) -> dict[str, Any]:
                 if field == "dof_pos":
                     entry["default_pos"] = default
                 observation[fields[field] + "_history"] = entry
+        elif key in _VELOCITY_CONTEXT_LAYOUT:
+            layout = _VELOCITY_CONTEXT_LAYOUT[key]
+            observation[key] = {
+                "scale": 1.0, "layout": list(layout), "frame": "current_root_yaw", "invalid": [0.0] * len(layout)
+            }
     deployment = {
         "observation": {"policy": observation},
         "isaac_joint_names": names,

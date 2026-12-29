@@ -6,6 +6,19 @@ import torch
 from ufo.agents.common.buffers.trajectory import ExpertSequenceSampler, ExpertTrajectoryBuffer
 from ufo.envs.observations import compute_humanoid_observations_max, scale_observation
 from ufo.math import quat_rotate_inverse
+from ufo.motion.velocity import heading_xy
+
+_VELOCITY_KEYS = ("heading_forward_xy", "reference_velocity_world", "reference_velocity_valid")
+
+
+def _velocity_metadata(motion):
+    """Keep root commands in world coordinates and out of the backward encoder."""
+    velocity = motion["body_vel_t"][:, 0, :3].contiguous()
+    return {
+        "heading_forward_xy": heading_xy(motion["rg_rot_t"][:, 0]),
+        "reference_velocity_world": velocity,
+        "reference_velocity_valid": torch.ones_like(velocity[:, :1], dtype=torch.bool),
+    }
 
 
 def reference_base_ang_vel(env, base_quat: torch.Tensor, world_ang_vel: torch.Tensor) -> torch.Tensor:
@@ -93,12 +106,13 @@ def get_goal_observation(env, motion_id: int, *, use_root_height_obs: bool = Fal
 class LazyMotionExpert(ExpertSequenceSampler):
     """Keep only sampling indices on top of the MotionLib already used by resets and evaluation."""
 
-    def __init__(self, env, seq_length):
+    def __init__(self, env, seq_length, *, velocity_context=False):
         library = env._motion_lib
         self.env = env
         self.device = env.device
         self.seq_length = seq_length
-        self.output_key_tp1 = ("observation",)
+        self.velocity_context = velocity_context
+        self.output_key_tp1 = ("observation", *_VELOCITY_KEYS) if velocity_context else ("observation",)
         self.motion_ids = list(range(library._num_unique_motions))
         self.file_names = list(library._motion_data_keys)
         if not library.all_motions_loaded or not torch.equal(
@@ -123,7 +137,10 @@ class LazyMotionExpert(ExpertSequenceSampler):
         state, privileged = _motion_observations(
             self.env, motion, pos, root_height_obs=self.env.config.obs.root_height_obs, use_obs_filter=True,
         )
-        return {"state": state, "last_action": pos * 0, "privileged_state": privileged}
+        data = {"state": state, "last_action": pos * 0, "privileged_state": privileged}
+        if self.velocity_context:
+            data.update(_velocity_metadata(motion))
+        return data
 
     @torch.no_grad()
     def sample(self, batch_size=1, seq_length=None):
@@ -138,14 +155,20 @@ class LazyMotionExpert(ExpertSequenceSampler):
             values = values.view(-1, length + 1, values.shape[-1])
             current[key] = values[:, :-1].flatten(0, 1)
             following[key] = values[:, 1:].flatten(0, 1)
-        return {"observation": current, "next": {"observation": following}}
+        sample = {"observation": current, "next": {"observation": following}}
+        if self.velocity_context:
+            for key in _VELOCITY_KEYS:
+                sample[key] = current.pop(key)
+                sample["next"][key] = following.pop(key)
+        return sample
 
 
 def load_expert_trajectories_from_motion_lib(env, agent_cfg, device="cpu", *, lazy=False):
     """Load expert trajectories directly from an environment motion library."""
     env._motion_lib.load_motions_for_training()
+    velocity_context = getattr(agent_cfg.model, "velocity_context", False)
     if lazy:
-        return LazyMotionExpert(env, agent_cfg.model.seq_length)
+        return LazyMotionExpert(env, agent_cfg.model.seq_length, velocity_context=velocity_context)
     episodes = []
     file_names = []
     for i in range(env._motion_lib._num_unique_motions):
@@ -185,12 +208,17 @@ def load_expert_trajectories_from_motion_lib(env, agent_cfg, device="cpu", *, la
             "truncated": truncated,
             "motion_id": torch.ones(curr_motion_len, dtype=torch.long) * i,
         }
+        if velocity_context:
+            ep.update(_velocity_metadata(motion_res))
         episodes.append(ep)
 
+    output_keys = ["observation", *_VELOCITY_KEYS] if velocity_context else ["observation"]
     expert_buffer = ExpertTrajectoryBuffer(
         episodes=episodes,
         seq_length=agent_cfg.model.seq_length,
         device=device,
+        output_key_t=output_keys,
+        output_key_tp1=output_keys,
     )
 
     assert expert_buffer.storage["observation"]["state"].shape[0] == expert_buffer.storage["truncated"].shape[0]

@@ -36,6 +36,8 @@ DEFAULT_AGENT = "fb"
 DEFAULT_NUM_ENVS = 1024
 DEFAULT_NUM_ENV_STEPS = 192000000
 DEFAULT_BUFFER_SIZE = 5120000
+KINORA_DATA = "ufo/data/lafan_casbot02_50hz_10s.pkl"
+KINORA_REPLAY_SIZE = 2_560_000
 DEFAULT_WANDB_PROJECT = "ufo-humanoid"
 
 from ufo.agents.fb_cpr_aux.config import CARTWHEEL_SAFE_REWARDS, build_fb_agent
@@ -90,7 +92,7 @@ def build_mjlab_config(
     data_path: str | list[str] | None = None,
     data_mix_weights: list[float] | None = None,
     update_z_every_step: int | None = None,
-    buffer_size: int = DEFAULT_BUFFER_SIZE,
+    buffer_size: int | None = None,
     lazy_expert: bool = False,
     disable_dr: bool = False,
     disable_obs_noise: bool = False,
@@ -113,9 +115,13 @@ def build_mjlab_config(
     if training_profile is not None:
         if training_profile in ("g1", "g1_release") and disable_lie_down_init:
             raise ValueError(f"The Casbot02 {training_profile} training profile uses 30% lie-down resets")
-        if training_profile in ("g1_release", "rpo") and agent != "fb":
+        if training_profile in ("g1_release", "rpo", "rp1_velocity") and agent != "fb":
             raise ValueError(f"--training-profile {training_profile} requires --agent fb")
         robot_training = apply_casbot02_profile(robot_training, training_profile)
+    if buffer_size is None:
+        buffer_size = KINORA_REPLAY_SIZE if training_profile == "rp1_velocity" else DEFAULT_BUFFER_SIZE
+    if training_profile == "rp1_velocity" and data_path is None:
+        data_path = KINORA_DATA
     evaluations = []
     run_eval_and_prioritization = not smoke and not disable_eval_prioritization
     if run_eval_and_prioritization:
@@ -400,6 +406,7 @@ def parse_args() -> argparse.Namespace:
                              "no feedforward), "
                              "rp1_half_action_rate (only the action-rate penalty halved, no feedforward), "
                              "rp1_half_action_rate_half_mass (Kinora half action rate, 0.90 soft limit, half mass variation), "
+                             "rp1_velocity (original Kinora RP1 with velocity and heading supervision), "
                              "g1_release (FB, BF16, 30%%), rpo (FB, BF16, 0%%).")
     robot_args = parser.add_mutually_exclusive_group()
     robot_args.add_argument("--robot", choices=tuple(BUILTIN_ROBOTS), help="Select a built-in robot (default: g1).")
@@ -458,7 +465,7 @@ def parse_args() -> argparse.Namespace:
         help=f"Override latent update interval. Defaults to 10 for {', '.join(CASBOT02_Z10_PROFILES)} "
              "and TeCH, 100 for other FB runs.",
     )
-    parser.add_argument("--buffer-size", type=int, default=DEFAULT_BUFFER_SIZE, help="Replay capacity per rank/GPU.")
+    parser.add_argument("--buffer-size", type=int, default=None, help="Replay capacity per rank/GPU.")
     parser.add_argument(
         "--lazy-expert", action="store_true",
         help="Compute sampled expert observations from the loaded motion library instead of caching every frame.",
@@ -532,8 +539,12 @@ def parse_args() -> argparse.Namespace:
         parser.error("--training-profile requires Casbot02")
     if args.training_profile in ("g1", "g1_release") and args.disable_lie_down_init:
         parser.error(f"--training-profile {args.training_profile} uses 30% lie-down resets and conflicts with --disable-lie-down-init")
-    if args.training_profile in ("g1_release", "rpo") and args.agent != "fb":
+    if args.training_profile in ("g1_release", "rpo", "rp1_velocity") and args.agent != "fb":
         parser.error(f"--training-profile {args.training_profile} requires --agent fb")
+    if args.buffer_size is None:
+        args.buffer_size = KINORA_REPLAY_SIZE if args.training_profile == "rp1_velocity" else DEFAULT_BUFFER_SIZE
+    if args.training_profile == "rp1_velocity" and args.data_path is None:
+        args.data_path = KINORA_DATA
     if args.data_path is None:
         args.data_path = default_robot_data(args.robot_config)
     if args.work_dir is None:

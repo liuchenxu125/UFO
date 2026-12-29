@@ -12,7 +12,7 @@ import pydantic
 from omegaconf import OmegaConf
 
 from ufo.agents.common.base import BaseConfig, BaseModelConfig
-from ufo.agents.common.inputs import ObsNormalizerConfig
+from ufo.agents.common.inputs import DictInputFilterConfig, IdentityNormalizerConfig, ObsNormalizerConfig
 from ufo.agents.common.networks import (
     ActorArchiConfig,
     BackwardArchiConfig,
@@ -26,6 +26,8 @@ DEFAULT_UPDATE_Z_EVERY_STEP = 100
 
 _FORWARD = FORWARD.model_copy(update={"hidden_dim": 1024})
 _ACTOR = ACTOR.model_copy(update={"hidden_dim": 1024})
+
+VELOCITY_OBS_DIMS = {"heading": 2, "velocity_command": 4, "velocity_target_yaw": 3}
 
 CARTWHEEL_SAFE_REWARDS = {
     "agent": {
@@ -68,6 +70,42 @@ class FBcprAuxModelConfig(BaseModelConfig):
     seq_length: int = 8
     actor_std: float = 0.05
     norm_aux_reward: RewardNormalizerConfig = RewardNormalizerConfig(scale=True)
+    velocity_context: bool = False
+
+    @pydantic.model_validator(mode="before")
+    @classmethod
+    def _velocity_inputs(cls, values):
+        """Keep context in physical units and the ground-truth velocity out of the actor."""
+        if not isinstance(values, dict) or not values.get("velocity_context"):
+            return values
+        arch = FBcprAuxModelArchiConfig.model_validate(values.get("archi", {}))
+        normalizer = ObsNormalizerConfig.model_validate(values.get("obs_normalizer", OBS_NORMALIZER))
+        if not isinstance(normalizer.normalizers, dict):
+            raise ValueError("Velocity context requires named observation normalizers")
+        networks = {}
+        for name in ("actor", "f", "critic"):
+            network = getattr(arch, name)
+            if not isinstance(network.input_filter, DictInputFilterConfig):
+                raise ValueError("Velocity context requires named observation inputs")
+            keys = network.input_filter.key
+            base = [key for key in ([keys] if isinstance(keys, str) else keys) if key not in VELOCITY_OBS_DIMS]
+            context = ["heading", "velocity_command"] if name == "actor" else list(VELOCITY_OBS_DIMS)
+            networks[name] = network.model_copy(update={"input_filter": DictInputFilterConfig(key=base + context)})
+        identity = {key: IdentityNormalizerConfig() for key in VELOCITY_OBS_DIMS}
+        return {
+            **values,
+            "archi": arch.model_copy(update=networks),
+            "obs_normalizer": normalizer.model_copy(update={
+                "normalizers": {**normalizer.normalizers, **identity}, "allow_mismatching_keys": True,
+            }),
+        }
+
+    @pydantic.model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        values = handler(self)
+        if not self.velocity_context:
+            values.pop("velocity_context", None)
+        return values
 
     def build(self, obs_space, action_dim) -> "FBcprAuxModel":
         from .model import FBcprAuxModel
@@ -110,6 +148,13 @@ class FBcprAuxAgentTrainConfig(BaseConfig):
     lr_aux_critic: float = 3e-4
     reg_coeff_aux: float = 0.02
     aux_critic_pessimism_penalty: float = 0.5
+    lr_context_critic: float = 3e-4
+    reg_coeff_heading: float = 0.002
+    reg_coeff_velocity: float = 0.002
+    heading_critic_pessimism_penalty: float = 0.5
+    velocity_critic_pessimism_penalty: float = 0.5
+    velocity_estimator_loss_coef: float = 1.0
+    velocity_error_scale_mps: float = pydantic.Field(default=0.5, gt=0.0, allow_inf_nan=False)
 
 
 class FBcprAuxAgentConfig(BaseConfig):
@@ -119,6 +164,17 @@ class FBcprAuxAgentConfig(BaseConfig):
     train: FBcprAuxAgentTrainConfig = FBcprAuxAgentTrainConfig()
     aux_rewards: list[str] = AUX_REWARDS
     aux_rewards_scaling: dict[str, float] = AUX_REWARD_SCALES
+
+    @pydantic.field_serializer("train", mode="wrap")
+    def _serialize_train(self, train, handler):
+        # Original checkpoints must remain readable by pre-context UFO builds.
+        values = handler(train)
+        if not self.model.velocity_context:
+            for key in ("lr_context_critic", "reg_coeff_heading", "reg_coeff_velocity",
+                        "heading_critic_pessimism_penalty", "velocity_critic_pessimism_penalty",
+                        "velocity_estimator_loss_coef", "velocity_error_scale_mps"):
+                values.pop(key, None)
+        return values
 
     def build(self, obs_space, action_dim: int) -> "FBcprAuxAgent":
         return self.object_class(
@@ -174,6 +230,8 @@ def build_fb_agent(
         archi["shared_critic"] = shared_critic
     for key in ("lr_f", "lr_b", "lr_actor", "lr_discriminator", "lr_critic", "lr_aux_critic"):
         values["train"][key] *= lr_scale
+    if values["model"].get("velocity_context"):
+        values["train"]["lr_context_critic"] *= lr_scale
     if cartwheel_aux_safe:
         values.update(CARTWHEEL_SAFE_REWARDS["agent"])
     return FBcprAuxAgentConfig.model_validate(values)

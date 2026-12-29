@@ -15,6 +15,7 @@ from ufo.agents.common.execution import AgentExecutionMixin, gradient_penalty_wg
 from ufo.agents.common.networks import _soft_update_params, eval_mode, weight_init
 
 from .config import FBcprAuxAgentConfig
+from .velocity_agent import VelocityBatch, context_actor_loss, relabel_motion_commands, update_context_critic
 
 
 class FBcprAuxAgent(AgentExecutionMixin):
@@ -107,6 +108,13 @@ class FBcprAuxAgent(AgentExecutionMixin):
             lr=self.cfg.train.lr_discriminator,
             weight_decay=self.cfg.train.weight_decay_discriminator,
         )
+        if self.cfg.model.velocity_context:
+            self.context_critic_optimizer = make_adam(
+                self._model._context_critic.parameters(),
+                self.device,
+                lr=self.cfg.train.lr_context_critic,
+                weight_decay=self.cfg.train.weight_decay,
+            )
 
         if self.cfg.model.archi.shared_critic:
             if self.cfg.train.lr_critic != self.cfg.train.lr_aux_critic:
@@ -136,6 +144,8 @@ class FBcprAuxAgent(AgentExecutionMixin):
         }
         if not self.cfg.model.archi.shared_critic:
             optimizers["aux_critic_optimizer"] = self.aux_critic_optimizer
+        if self.cfg.model.velocity_context:
+            optimizers["context_critic_optimizer"] = self.context_critic_optimizer
         return optimizers
 
     def act(self, obs: torch.Tensor | dict[str, torch.Tensor], z: torch.Tensor, mean: bool = True) -> torch.Tensor:
@@ -171,6 +181,10 @@ class FBcprAuxAgent(AgentExecutionMixin):
 
         expert_z = self.encode_expert(next_obs=expert_next_obs)
         train_z = train_batch["z"].to(self.device)
+        # Context rewards describe the command actually executed, never a relabelled z.
+        context = None
+        if self.cfg.model.velocity_context:
+            context = VelocityBatch.from_replay(train_batch, train_obs, train_next_obs, train_z)
 
         # train the discriminator
         grad_penalty = self.cfg.train.grad_penalty_discriminator if self.cfg.train.grad_penalty_discriminator > 0 else None
@@ -182,12 +196,17 @@ class FBcprAuxAgent(AgentExecutionMixin):
             grad_penalty=grad_penalty,
         )
 
-        z = self.sample_mixed_z(train_goal=train_next_obs, expert_encodings=expert_z).clone()
+        z, source, expert_indices = self._sample_mixed_components(train_next_obs, expert_z)
+        z = z.clone()
         self.z_buffer.add(z)
 
         if self.cfg.train.relabel_ratio is not None:
             mask = torch.rand((self.cfg.train.batch_size, 1), device=self.device) <= self.cfg.train.relabel_ratio
             train_z = torch.where(mask, z, train_z)
+            if context is not None:
+                train_obs, train_next_obs = relabel_motion_commands(
+                    context, train_batch["aux_rewards"], expert_batch, mask, source, expert_indices
+                )
 
         # The actor is unchanged until update_actor. Reuse its distribution,
         # but draw independent actions at the original positions in the update.
@@ -246,12 +265,15 @@ class FBcprAuxAgent(AgentExecutionMixin):
                 z=train_z,
             )
         )
+        if context is not None:
+            metrics.update(update_context_critic(self, context, train_action))
         metrics.update(
             self._run_actor_update(
                 obs=train_obs,
                 action=train_action,
                 z=train_z,
                 clip_grad_norm=clip_grad_norm,
+                context=context,
             )
         )
 
@@ -547,8 +569,14 @@ class FBcprAuxAgent(AgentExecutionMixin):
         action: torch.Tensor,
         z: torch.Tensor,
         clip_grad_norm: float | None,
+        context: VelocityBatch | None = None,
     ) -> Dict[str, torch.Tensor]:
-        action = self.sample_action_from_norm_obs(obs, z)
+        if context is not None:
+            with self._autocast_context():
+                dist = self._model._actor(obs, z, self._model.cfg.actor_std)
+            action = self.sample_action_from_norm_obs(obs, z, dist)
+        else:
+            action = self.sample_action_from_norm_obs(obs, z)
 
         # compute discriminator reward loss
         with self._autocast_context():
@@ -576,6 +604,10 @@ class FBcprAuxAgent(AgentExecutionMixin):
             - Q_aux.mean() * self.cfg.train.reg_coeff_aux * weight
             - Q_fb.mean()
         )
+        context_metrics = {}
+        if context is not None:
+            extra_loss, context_metrics = context_actor_loss(self, context, dist.velocity_estimate, weight)
+            actor_loss = actor_loss + extra_loss
 
         # optimize actor
         self.actor_optimizer.zero_grad(set_to_none=True)
@@ -591,6 +623,7 @@ class FBcprAuxAgent(AgentExecutionMixin):
                 "Q_discriminator": Q_discriminator.mean().detach(),
                 "Q_aux": Q_aux.mean().detach(),
                 "Q_fb": Q_fb.mean().detach(),
+                **context_metrics,
             }
         return output_metrics
 
@@ -622,6 +655,10 @@ class FBcprAuxAgent(AgentExecutionMixin):
 
     @torch.no_grad()
     def sample_mixed_z(self, train_goal: torch.Tensor, expert_encodings: torch.Tensor, *args, **kwargs):
+        return self._sample_mixed_components(train_goal, expert_encodings)[0]
+
+    @torch.no_grad()
+    def _sample_mixed_components(self, train_goal, expert_encodings):
         z = self._model.sample_z(self.cfg.train.batch_size, device=self.device)
         p_goal = self.cfg.train.train_goal_ratio
         p_expert_asm = self.cfg.train.expert_asm_ratio
@@ -644,7 +681,7 @@ class FBcprAuxAgent(AgentExecutionMixin):
         perm = torch.randperm(self.cfg.train.batch_size, device=self.device)
         z = torch.where(mix_idxs == 1, expert_encodings[perm], z)
 
-        return z
+        return z, mix_idxs, perm
 
     @torch.no_grad()
     def encode_expert(

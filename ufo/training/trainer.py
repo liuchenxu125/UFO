@@ -113,6 +113,10 @@ class Trainer:
         if self.cfg.distributed_sync:
             broadcast_agent_state(self.agent, src=0)
         self.agent._model.train()
+        if getattr(self.cfg.agent.model, "velocity_context", False):
+            from ufo.training.velocity import VelocityRollout
+
+            self._velocity = VelocityRollout(self.agent, self.cfg.online_parallel_envs)
 
         self.evaluations: dict[str, TrackingEvaluation] = {cfg.name_in_logs: cfg.build() for cfg in self.cfg.evaluations}
         self.evaluate = len(self.evaluations) > 0
@@ -314,7 +318,10 @@ class Trainer:
                 buffer.storage.pop(key, None)
                 buffer.storage.get("next", {}).pop(key, None)
             if len(buffer):
-                buffer.storage[buffer.end_key][(buffer._idx - 1) % buffer.capacity] = True
+                last = (buffer._idx - 1) % buffer.capacity
+                buffer.storage[buffer.end_key][last] = True
+                if getattr(self, "_velocity", None) is not None:
+                    buffer.storage["aux_rewards"]["heading_context_continues"][last] = False
             print(f"Loaded buffer of size {len(replay_buffer['train'])}")
         else:
             replay_buffer["train"] = ReplayBuffer(
@@ -426,7 +433,11 @@ class Trainer:
             # TODO consistency with obs_space: remove time assigned by TimeAwareObservationWrapper
             step_count = obs.pop("time")
 
-            context = self.agent.maybe_update_rollout_context(z=context, step_count=step_count, replay_buffer=replay_buffer)
+            velocity = getattr(self, "_velocity", None)
+            if velocity is None:
+                context = self.agent.maybe_update_rollout_context(z=context, step_count=step_count, replay_buffer=replay_buffer)
+            else:
+                context = velocity.before_step(obs, info, step_count, replay_buffer["expert"])
             if local_time < self.cfg.num_seed_steps:
                 action = torch.as_tensor(train_env.action_space.sample(), dtype=torch.float32, device=self.agent.device)
             else:
@@ -494,11 +505,16 @@ class Trainer:
                     data["next"][key] = value[None, ...]
         if "aux_rewards" in new_info:
             data["aux_rewards"] = {k: v[None, ..., None] for k, v in new_info["aux_rewards"].items() if not k.startswith("_")}
+        if velocity is not None:
+            next_z = velocity.after_step(data)
         if check_rollout_nonfinite:
             self._check_finite(
                 data, label="replay.extend.data", local_time=local_time, global_time=global_time
             )
         replay_buffer["train"].extend(data)
+        if velocity is not None:
+            # Earlier next latents are read from the next row for the same environment.
+            replay_buffer["train"].latest_next_z = next_z.to(replay_buffer["train"].device)
 
         return new_td, new_info, new_terminated, new_truncated, context
 
@@ -804,6 +820,8 @@ def create_agent_or_load_checkpoint(work_dir: Path, cfg: TrainConfig, agent_buil
             f"global_time={checkpoint_status['global_time']} optimizer_steps={checkpoint_status['optimizer_steps']}"
         )
         agent = cfg.agent.object_class.load(checkpoint_dir, device=cfg.agent.model.device)
+        if getattr(agent.cfg.model, "velocity_context", False) != getattr(cfg.agent.model, "velocity_context", False):
+            raise ValueError("Cannot resume between velocity and ordinary profiles. Use a separate --work-dir.")
     else:
         agent = cfg.agent.build(**agent_build_kwargs)
     return agent, checkpoint_status

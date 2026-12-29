@@ -45,7 +45,7 @@ class AgentExecutionMixin:
         """Compile CUDA forwards; losses, sampling and gradient penalties stay eager."""
         if self.device != "cuda" or getattr(self, "_network_forwards_compiled", False):
             return
-        for name in ("actor", "forward_map", "backward_map", "critic", "aux_critic", "goal_encoder"):
+        for name in ("actor", "forward_map", "backward_map", "critic", "aux_critic", "context_critic", "goal_encoder"):
             for prefix in ("_", "_target_"):
                 module = getattr(self._model, prefix + name, None)
                 if module is not None:
@@ -60,7 +60,7 @@ class AgentExecutionMixin:
     def _run_actor_update(self, *args, **kwargs):
         dependencies = [
             getattr(self._model, name)
-            for name in ("_forward_map", "_critic", "_aux_critic", "_discriminator")
+            for name in ("_forward_map", "_critic", "_aux_critic", "_context_critic", "_discriminator")
             if hasattr(self._model, name)
         ]
         # Gradients still flow through the critic's action input to the actor.

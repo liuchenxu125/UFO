@@ -104,6 +104,7 @@ From the repository root, start the eight-GPU launcher with the desired profile.
 ```bash
 ./scripts/train_casbot02_profile.sh g1    # 30% lie-down resets, runs/casbot02_fb_g1_lie30
 ./scripts/train_casbot02_profile.sh rp1   #  0%, BF16, runs/casbot02_fb_rp1_lie0_384m_seed52
+./scripts/train_casbot02_profile.sh rp1_velocity  # runs/casbot02_fb_rp1_velocity_kinora_384m_seed52
 ./scripts/train_casbot02_profile.sh rp1_ff  # Kinora Z10, runs/casbot02_fb_rp1_ff05_z10_384m_seed52
 ./scripts/train_casbot02_profile.sh rp1_half_penalty  # Kinora Z10, runs/casbot02_fb_rp1_half_penalty_z10_384m_seed52
 ./scripts/train_casbot02_profile.sh rp1_half_action_rate  # Kinora Z10, runs/casbot02_fb_rp1_half_action_rate_z10_384m_seed52
@@ -132,6 +133,36 @@ scaled by 0.8–1.2 at startup to give 0.08–0.12 N·m. Passive viscous damping
 0.02 N·m·s/rad at the hips, knees and waist and 0.01 at the ankles and arms.
 The [ENCOS motor settings](../configs/robots/casbot02_rated_motors.yaml) keep the
 reward thresholds separate from the estimated torque roll-off speeds.
+
+The `rp1_velocity` profile extends the original `rp1-kinora-384m` training
+configuration with [RP1-UFO motion controls](https://github.com/zerojuhao/roboparty_train/blob/7831daa03c90ce1d5d7e298c770a6aff13ac7802/rsl_rl/rsl_rl/algorithms/pufo.py).
+It starts a new FB run using `ufo/data/lafan_casbot02_50hz_10s.pkl`, seed 52,
+384M global steps and 2,560,000 replay transitions per GPU. It keeps the
+100-step random latent interval, `penalty_action_rate=-0.2`, soft joint
+limits of 0.90, limb mass factors of 0.8–1.2 and ±2 kg on `waist_yaw_link`.
+The original actuator settings use zero velocity feedforward.
+
+- Half the rollout environments use 250-step expert segments. Heading,
+  velocity and the latent share one reference segment. Each segment starts
+  aligned to the simulated robot's yaw. Random latent rollouts have no
+  commands. There is no independent velocity or joystick sampling. Use
+  at least two environments per rank to include expert rollouts.
+- A supervised 512/256 ELU network estimates three-axis root velocity in
+  the current yaw frame. The policy uses its detached prediction. Only
+  training supervision and privileged networks receive true velocity.
+- Separate heading and velocity Q heads share a critic backbone. Their
+  actor coefficients are both 0.002. Heading reward is cos(error) − 1.
+  Velocity reward compares the post-action velocity with the command just
+  issued. Divide the planar error by 0.5 m/s before applying the negative
+  Huber loss. Resets and clip boundaries end context bootstrapping.
+- Tracking keeps EMD-based priorities and adds planar velocity error,
+  absolute heading error and velocity estimation errors to the CSV.
+  These metrics use the pre-action state and the same-frame reference.
+- Use the dedicated work directory for training and resume. The exported
+  Actor takes 435 proprioceptive features, heading [1 − cos(error), sin(error)],
+  yaw-frame velocity [vx, vy, vz, valid] and 256 latent values, in that order.
+  The 697-input Actor requires an updated deployment client. The existing
+  691-input Kinora policy and its gamepad client remain unchanged.
 
 The `rp1_half_penalty`, `rp1_half_action_rate`, `rp1_half_action_rate_half_mass` and `rp1_ff` launchers use the Kinora dataset
 `ufo/data/lafan_casbot02_50hz_10s.pkl` and the same 384M-step RP1 schedule
