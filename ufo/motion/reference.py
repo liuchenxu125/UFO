@@ -143,9 +143,9 @@ class LazyMotionExpert(ExpertSequenceSampler):
         return data
 
     @torch.no_grad()
-    def sample(self, batch_size=1, seq_length=None):
+    def sample(self, batch_size=1, seq_length=None, *, motion_mask: torch.Tensor | None = None):
         length = seq_length or self.seq_length
-        selected = self._sample_indices(batch_size, length).reshape(-1, length)
+        selected = self._sample_indices(batch_size, length, motion_mask=motion_mask).reshape(-1, length)
         # Each sequence needs L+1 states. Bound interpolation temporaries during long rollout sampling.
         frames = torch.cat((selected, selected[:, -1:] + 1), dim=1).flatten()
         parts = [self._observations(chunk) for chunk in frames.split(16384)]

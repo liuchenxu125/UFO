@@ -14,6 +14,8 @@ CASBOT02_PROFILES = {
     "rp1_half_action_rate": "rp1_half_action_rate_z10_384m_seed52",
     "rp1_half_action_rate_half_mass": "rp1_half_action_rate_half_mass_z10_384m_seed52",
     "rp1_velocity": "rp1_velocity_kinora_384m_seed52",
+    "rp1_velocity_amp": "rp1_velocity_amp_384m_seed52",
+    "rp1_velocity_amp_command": "rp1_velocity_amp_command_384m_seed52",
     "g1_release": "g1_release_lie30",
     "rpo": "rpo_lie0",
 }
@@ -25,12 +27,20 @@ _HALVED_PENALTIES = {
 }
 
 CASBOT02_Z10_PROFILES = ("rp1_ff", *_HALVED_PENALTIES)
+CASBOT02_VELOCITY_AMP_PROFILES = ("rp1_velocity_amp", "rp1_velocity_amp_command")
+CASBOT02_VELOCITY_PROFILES = ("rp1_velocity", *CASBOT02_VELOCITY_AMP_PROFILES)
 
 
 def apply_casbot02_profile(robot: RobotTrainingSpec, profile: str) -> RobotTrainingSpec:
     if robot.robot.name != "casbot02" or profile not in CASBOT02_PROFILES:
         raise ValueError(f"Unsupported training profile {profile!r} for robot {robot.robot.name!r}")
-    if profile == "rp1_velocity":
+    if profile == "rp1_velocity_amp_command":
+        baseline = apply_casbot02_profile(robot, "rp1_velocity_amp")
+        fb = baseline.fb_agent_overrides
+        # Keep the 50% expert allocation. Commands replace 5% of all environments from random-z exploration.
+        train = {**fb.get("train", {}), "command_rollout": {"percentage": 0.05, "resample_steps": 100}}
+        return replace(baseline, fb_agent_overrides={**fb, "train": train})
+    if profile in CASBOT02_VELOCITY_PROFILES:
         baseline = apply_casbot02_profile(robot, "rp1")
         fb = baseline.fb_agent_overrides
         return replace(baseline, fb_agent_overrides={

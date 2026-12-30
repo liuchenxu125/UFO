@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from copy import deepcopy
 from pathlib import Path
@@ -37,6 +38,7 @@ DEFAULT_NUM_ENVS = 1024
 DEFAULT_NUM_ENV_STEPS = 192000000
 DEFAULT_BUFFER_SIZE = 5120000
 KINORA_DATA = "ufo/data/lafan_casbot02_50hz_10s.pkl"
+AMP8_DATA = "ufo/data/casbot02_amp8_50hz_train.pkl"
 KINORA_REPLAY_SIZE = 2_560_000
 DEFAULT_WANDB_PROJECT = "ufo-humanoid"
 
@@ -57,7 +59,13 @@ from ufo.tools.robot_config import (
 )
 from ufo.training.config import DEFAULT_BUFFER_EVERY_STEPS, DEFAULT_CHECKPOINT_EVERY_STEPS, TrainConfig
 from ufo.training.evaluation import TrackingEvaluationConfig
-from ufo.training.profiles import CASBOT02_PROFILES, CASBOT02_Z10_PROFILES, apply_casbot02_profile
+from ufo.training.profiles import (
+    CASBOT02_PROFILES,
+    CASBOT02_VELOCITY_AMP_PROFILES,
+    CASBOT02_VELOCITY_PROFILES,
+    CASBOT02_Z10_PROFILES,
+    apply_casbot02_profile,
+)
 
 
 def canonical_agent_name(agent: str) -> str:
@@ -71,6 +79,28 @@ def _default_update_z_every_step(agent: str, training_profile: str | None = None
     if training_profile in CASBOT02_Z10_PROFILES and canonical == "fb":
         return 10  # Match the Kinora Z10 baseline.
     return DEFAULT_TECH_UPDATE_Z_EVERY_STEP if canonical == "tech" else DEFAULT_FB_UPDATE_Z_EVERY_STEP
+
+
+def _profile_motion_data(
+    profile: str | None, data_path: str | list[str] | None, weights: list[float] | None
+) -> tuple[str | list[str] | None, list[float] | None]:
+    """Use the same ordered sources for the CLI and programmatically built configs."""
+    if profile == "rp1_velocity" and data_path is None:
+        return KINORA_DATA, weights
+    if profile not in CASBOT02_VELOCITY_AMP_PROFILES:
+        return data_path, weights
+    if data_path is None:
+        data_path = [KINORA_DATA, AMP8_DATA]
+    if isinstance(data_path, str) or len(data_path) != 2:
+        raise ValueError(f"{profile} requires two --data-path entries in order: Kinora, AMP8")
+    kinora, amp = (Path(path).expanduser().resolve() for path in data_path)
+    if kinora == amp or kinora.name == Path(AMP8_DATA).name or amp.name == Path(KINORA_DATA).name:
+        raise ValueError(f"{profile} requires distinct motion sources in order: Kinora, AMP8")
+    if weights is not None and not (
+        len(weights) == 2 and all(math.isfinite(w) and w > 0 for w in weights) and math.isclose(weights[0] / weights[1], 9.0)
+    ):
+        raise ValueError(f"{profile} requires 90% Kinora and 10% AMP8")
+    return data_path, [0.9, 0.1]
 
 
 def build_mjlab_config(
@@ -115,13 +145,12 @@ def build_mjlab_config(
     if training_profile is not None:
         if training_profile in ("g1", "g1_release") and disable_lie_down_init:
             raise ValueError(f"The Casbot02 {training_profile} training profile uses 30% lie-down resets")
-        if training_profile in ("g1_release", "rpo", "rp1_velocity") and agent != "fb":
+        if training_profile in ("g1_release", "rpo", *CASBOT02_VELOCITY_PROFILES) and agent != "fb":
             raise ValueError(f"--training-profile {training_profile} requires --agent fb")
         robot_training = apply_casbot02_profile(robot_training, training_profile)
     if buffer_size is None:
-        buffer_size = KINORA_REPLAY_SIZE if training_profile == "rp1_velocity" else DEFAULT_BUFFER_SIZE
-    if training_profile == "rp1_velocity" and data_path is None:
-        data_path = KINORA_DATA
+        buffer_size = KINORA_REPLAY_SIZE if training_profile in CASBOT02_VELOCITY_PROFILES else DEFAULT_BUFFER_SIZE
+    data_path, data_mix_weights = _profile_motion_data(training_profile, data_path, data_mix_weights)
     evaluations = []
     run_eval_and_prioritization = not smoke and not disable_eval_prioritization
     if run_eval_and_prioritization:
@@ -333,7 +362,11 @@ def run_train(args: argparse.Namespace, log_dir: Path) -> None:
 
 def launch(args: argparse.Namespace) -> None:
     paths = [args.data_path] if isinstance(args.data_path, str) else args.data_path
-    for path in paths:
+    profile = getattr(args, "training_profile", None)
+    for i, path in enumerate(paths):
+        if profile in CASBOT02_VELOCITY_AMP_PROFILES and not Path(path).expanduser().is_file():
+            source = "Kinora" if i == 0 else "AMP8"
+            raise FileNotFoundError(f"{profile} missing {source} motion PKL: {path}. Both sources are required.")
         if not Path(path).expanduser().exists():
             raise FileNotFoundError(
                 f"Missing motion data: {path}. For G1 run: bash scripts/download_data.sh g1_lafan. "
@@ -345,7 +378,7 @@ def launch(args: argparse.Namespace) -> None:
     previous_config = log_dir / "config.json"
     if previous_config.is_file():
         previous_profile = json.loads(previous_config.read_text()).get("tags", {}).get("training_profile")
-        if previous_profile != getattr(args, "training_profile", None):
+        if previous_profile != profile:
             raise ValueError(f"{log_dir} belongs to a different training profile. Choose a separate --work-dir.")
     log_dir.mkdir(parents=True, exist_ok=True)
     if args.gpu_ids in (None, "single"):
@@ -407,6 +440,8 @@ def parse_args() -> argparse.Namespace:
                              "rp1_half_action_rate (only the action-rate penalty halved, no feedforward), "
                              "rp1_half_action_rate_half_mass (Kinora half action rate, 0.90 soft limit, half mass variation), "
                              "rp1_velocity (original Kinora RP1 with velocity and heading supervision), "
+                             "rp1_velocity_amp (rp1_velocity with 90%% Kinora and 10%% AMP8), "
+                             "rp1_velocity_amp_command (45%% Kinora, 5%% AMP8, 45%% random z, 5%% random velocity commands), "
                              "g1_release (FB, BF16, 30%%), rpo (FB, BF16, 0%%).")
     robot_args = parser.add_mutually_exclusive_group()
     robot_args.add_argument("--robot", choices=tuple(BUILTIN_ROBOTS), help="Select a built-in robot (default: g1).")
@@ -438,7 +473,8 @@ def parse_args() -> argparse.Namespace:
         "--data-path",
         nargs="+",
         default=None,
-        help="One or more motion data pickle files. Multiple files use equal source weights unless --data-mix-weights is provided.",
+        help=f"Motion pickle files. {', '.join(CASBOT02_VELOCITY_AMP_PROFILES)} expect Kinora then AMP8 (90/10). "
+             "Other profiles default to equal weights.",
     )
     parser.add_argument(
         "--data-mix-weights",
@@ -514,7 +550,7 @@ def parse_args() -> argparse.Namespace:
         args.data_path = manifest_data.train_data_paths
         args.data_mix_weights = manifest_data.train_data_weights
         manifest_robot_config = manifest_data.robot_config_path
-    elif args.data_path is not None:
+    elif args.data_path is not None and args.training_profile not in CASBOT02_VELOCITY_AMP_PROFILES:
         data_path_count = len(args.data_path)
         if args.data_mix_weights is not None:
             if len(args.data_mix_weights) != data_path_count:
@@ -539,12 +575,14 @@ def parse_args() -> argparse.Namespace:
         parser.error("--training-profile requires Casbot02")
     if args.training_profile in ("g1", "g1_release") and args.disable_lie_down_init:
         parser.error(f"--training-profile {args.training_profile} uses 30% lie-down resets and conflicts with --disable-lie-down-init")
-    if args.training_profile in ("g1_release", "rpo", "rp1_velocity") and args.agent != "fb":
+    if args.training_profile in ("g1_release", "rpo", *CASBOT02_VELOCITY_PROFILES) and args.agent != "fb":
         parser.error(f"--training-profile {args.training_profile} requires --agent fb")
     if args.buffer_size is None:
-        args.buffer_size = KINORA_REPLAY_SIZE if args.training_profile == "rp1_velocity" else DEFAULT_BUFFER_SIZE
-    if args.training_profile == "rp1_velocity" and args.data_path is None:
-        args.data_path = KINORA_DATA
+        args.buffer_size = KINORA_REPLAY_SIZE if args.training_profile in CASBOT02_VELOCITY_PROFILES else DEFAULT_BUFFER_SIZE
+    try:
+        args.data_path, args.data_mix_weights = _profile_motion_data(args.training_profile, args.data_path, args.data_mix_weights)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.data_path is None:
         args.data_path = default_robot_data(args.robot_config)
     if args.work_dir is None:

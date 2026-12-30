@@ -13,6 +13,7 @@ from ufo.training.evaluation import (
     TrackingEvaluationConfig,
 )
 from ufo.training.logging import _assert_finite, _assert_model_finite, torso_contact_force_metrics
+from ufo.training.profiles import CASBOT02_VELOCITY_AMP_PROFILES
 
 os.environ["OMP_NUM_THREADS"] = "1"
 
@@ -117,6 +118,9 @@ class Trainer:
             from ufo.training.velocity import VelocityRollout
 
             self._velocity = VelocityRollout(self.agent, self.cfg.online_parallel_envs)
+            if self._velocity.command_cfg is not None and self._write_shared_artifacts:
+                print(f"[INFO] Rollout environments per rank: {self._velocity.counts}, "
+                      f"command interval={self._velocity.command_cfg.resample_steps} control steps", flush=True)
 
         self.evaluations: dict[str, TrackingEvaluation] = {cfg.name_in_logs: cfg.build() for cfg in self.cfg.evaluations}
         self.evaluate = len(self.evaluations) > 0
@@ -289,6 +293,11 @@ class Trainer:
             info = new_info
         train_env.close()
 
+    @property
+    def _mix_expert_sources(self) -> bool:
+        # Older multi-source runs applied source weights to motion resets only.
+        return getattr(self.cfg, "tags", {}).get("training_profile") in CASBOT02_VELOCITY_AMP_PROFILES
+
     def _prepare_replay_buffers(
         self,
     ):
@@ -296,6 +305,23 @@ class Trainer:
             self.train_env._env, self.cfg.agent, device=self.cfg.buffer_device,
             lazy=getattr(self.cfg, "lazy_expert", False),
         )
+        if self._mix_expert_sources:
+            library = self.train_env._env._motion_lib
+            # Both expert samplers use dataset order. Reject truncated inputs before
+            # sequence-length filtering could silently change the source proportions.
+            required = 1 + max(self.cfg.agent.model.seq_length, self.cfg.agent.train.rollout_expert_trajectories_length)
+            if not library.all_motions_loaded or expert_buffer.motion_ids != list(range(library.num_motions())):
+                raise ValueError("rp1_velocity_amp requires all motions loaded in dataset order")
+            if len(set(expert_buffer.file_names)) != len(expert_buffer.file_names):
+                raise ValueError("rp1_velocity_amp requires distinct motion keys across Kinora and AMP8")
+            if (expert_buffer.lengths < required).any():
+                raise ValueError(f"rp1_velocity_amp requires at least {required} expert states per clip")
+            if torch.unique(library._motion_source_ids).numel() != 2:
+                raise ValueError("rp1_velocity_amp requires non-empty Kinora and AMP8 motion sources")
+            expert_buffer.priorities.copy_(library._sampling_prob)
+        velocity = getattr(self, "_velocity", None)
+        if getattr(velocity, "command_cfg", None) is not None:
+            velocity.prepare_commands(self.train_env._env)
         print("Allocating buffers")
         replay_buffer = {}
         checkpoint_dir = resolve_checkpoint_dir(self.work_dir / CHECKPOINT_DIR_NAME)
@@ -414,11 +440,16 @@ class Trainer:
             idxs = priority_payload["idxs"]
             name_in_buffer = priority_payload["file_name"]
 
-            train_env._env._motion_lib.update_sampling_weight_by_id(priorities=list(priorities), motions_id=idxs, file_name=name_in_buffer)
-
-            replay_buffer["expert"].update_priorities(
-                priorities=priorities.to(self.cfg.buffer_device), idxs=torch.tensor(np.array(idxs), device=self.cfg.buffer_device)
-            )
+            library = train_env._env._motion_lib
+            library.update_sampling_weight_by_id(priorities=list(priorities), motions_id=idxs, file_name=name_in_buffer)
+            if self._mix_expert_sources:
+                # MotionLib has already restored dataset order and normalized EMD
+                # within each source. Use the same probabilities on every rank.
+                replay_buffer["expert"].priorities.copy_(library._sampling_prob)
+            else:
+                replay_buffer["expert"].update_priorities(
+                    priorities=priorities.to(self.cfg.buffer_device), idxs=torch.tensor(np.array(idxs), device=self.cfg.buffer_device)
+                )
 
         return td, info, terminated, truncated
 
@@ -553,6 +584,11 @@ class Trainer:
     ):
         # Logging is observational: reduce accumulated metrics once per
         # log interval, never once per optimizer update.
+        commands = getattr(getattr(self, "_velocity", None), "commands", None)
+        if commands is not None:
+            for name, value in commands.take_metrics().items():
+                total_metrics[name] = value
+                metric_update_counts[name] = 1
         if self.cfg.distributed_sync:
             total_metrics = average_metrics(total_metrics)
         log_time_checker.update_last_step(global_time)
@@ -744,6 +780,9 @@ class Trainer:
                 "budget_eval_checkpoint_log_unit": "global_env_steps",
             },
         }
+        velocity = getattr(self, "_velocity", None)
+        if getattr(velocity, "command_cfg", None) is not None:
+            manifest["rollout_envs_per_rank"] = velocity.counts
         path = self.work_dir / "effective_config.json"
         path.write_text(json.dumps(manifest, indent=4))
         print(f"[INFO] Effective training configuration: {path}", flush=True)
@@ -820,8 +859,11 @@ def create_agent_or_load_checkpoint(work_dir: Path, cfg: TrainConfig, agent_buil
             f"global_time={checkpoint_status['global_time']} optimizer_steps={checkpoint_status['optimizer_steps']}"
         )
         agent = cfg.agent.object_class.load(checkpoint_dir, device=cfg.agent.model.device)
-        if getattr(agent.cfg.model, "velocity_context", False) != getattr(cfg.agent.model, "velocity_context", False):
+        saved = getattr(agent, "cfg", None)
+        if getattr(getattr(saved, "model", None), "velocity_context", False) != getattr(cfg.agent.model, "velocity_context", False):
             raise ValueError("Cannot resume between velocity and ordinary profiles. Use a separate --work-dir.")
+        if getattr(getattr(saved, "train", None), "command_rollout", None) != getattr(cfg.agent.train, "command_rollout", None):
+            raise ValueError("Cannot resume with different velocity command settings. Use a separate --work-dir.")
     else:
         agent = cfg.agent.build(**agent_build_kwargs)
     return agent, checkpoint_status

@@ -47,7 +47,7 @@ class ExpertSequenceSampler:
         self.priorities = torch.ones(len(self.lengths), device=self.device, dtype=torch.float32) / len(self.lengths)
         self._get_idxs = torch.compile(get_idxs, mode="reduce-overhead")
 
-    def _sample_indices(self, batch_size: int, seq_length: int):
+    def _sample_indices(self, batch_size: int, seq_length: int, *, motion_mask: torch.Tensor | None = None):
         if batch_size < seq_length:
             raise ValueError(
                 f"The batch-size must be bigger than the sequence length, got batch_size={batch_size} and seq_length={seq_length}."
@@ -62,13 +62,24 @@ class ExpertSequenceSampler:
         lengths, starts, traj_idx = _sampling_trajectories(self, seq_length + offset)
         if lengths.numel() == 0:
             raise ValueError(f"No expert trajectory contains {seq_length + offset} consecutive frames")
+        priorities = self.priorities[traj_idx]
+        if motion_mask is not None:
+            if motion_mask.dtype != torch.bool or motion_mask.shape != self.priorities.shape:
+                raise ValueError("motion_mask must contain one boolean per expert trajectory")
+            # Only condition this draw. The same length cache is shared by both
+            # sources and unrestricted FB batches, including after EMD updates.
+            priorities = priorities.masked_fill(~motion_mask.to(priorities.device)[traj_idx], 0)
+            mass = priorities.sum()
+            if not mass > 0:
+                raise ValueError("motion_mask selects no eligible expert trajectory with positive priority")
+            priorities = priorities / mass
         return self._get_idxs(
             seq_length=seq_length,
             num_slices=num_slices,
             lengths=lengths,
             start_idx=starts,
             storage_length=self.capacity,
-            priorities=self.priorities[traj_idx],
+            priorities=priorities,
             offset=int(offset),
         )
 
@@ -140,8 +151,8 @@ class ExpertTrajectoryBuffer(ExpertSequenceSampler):
         )
         self._init_sampling()
 
-    def sample(self, batch_size: int = 1, seq_length: int | None = None):
-        idxs = self._sample_indices(batch_size, seq_length or self.seq_length)
+    def sample(self, batch_size: int = 1, seq_length: int | None = None, *, motion_mask: torch.Tensor | None = None):
+        idxs = self._sample_indices(batch_size, seq_length or self.seq_length, motion_mask=motion_mask)
         return _gather_transitions(self, idxs)
 
     @property

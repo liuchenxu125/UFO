@@ -105,6 +105,8 @@ From the repository root, start the eight-GPU launcher with the desired profile.
 ./scripts/train_casbot02_profile.sh g1    # 30% lie-down resets, runs/casbot02_fb_g1_lie30
 ./scripts/train_casbot02_profile.sh rp1   #  0%, BF16, runs/casbot02_fb_rp1_lie0_384m_seed52
 ./scripts/train_casbot02_profile.sh rp1_velocity  # runs/casbot02_fb_rp1_velocity_kinora_384m_seed52
+./scripts/train_casbot02_profile.sh rp1_velocity_amp  # runs/casbot02_fb_rp1_velocity_amp_384m_seed52
+./scripts/train_casbot02_profile.sh rp1_velocity_amp_command  # runs/casbot02_fb_rp1_velocity_amp_command_384m_seed52
 ./scripts/train_casbot02_profile.sh rp1_ff  # Kinora Z10, runs/casbot02_fb_rp1_ff05_z10_384m_seed52
 ./scripts/train_casbot02_profile.sh rp1_half_penalty  # Kinora Z10, runs/casbot02_fb_rp1_half_penalty_z10_384m_seed52
 ./scripts/train_casbot02_profile.sh rp1_half_action_rate  # Kinora Z10, runs/casbot02_fb_rp1_half_action_rate_z10_384m_seed52
@@ -163,6 +165,70 @@ The original actuator settings use zero velocity feedforward.
   yaw-frame velocity [vx, vy, vz, valid] and 256 latent values, in that order.
   The 697-input Actor requires an updated deployment client. The existing
   691-input Kinora policy and its gamepad client remain unchanged.
+
+The `rp1_velocity_amp` profile keeps the `rp1_velocity` model, rewards, randomization,
+seed, replay size and schedule. It loads two separate training files in this order.
+
+| Motion source | Training file | Clips | Sampling probability |
+| --- | --- | ---: | ---: |
+| Kinora | `ufo/data/lafan_casbot02_50hz_10s.pkl` | 1,599 | 90% |
+| AMP8 | `ufo/data/casbot02_amp8_50hz_train.pkl` | 15 | 10% |
+
+Keep both PKLs on the training machine. The AMP clips cover the extended low-speed
+walk, forward gaits 1 and 2, backward walking, left and right strafing, and both
+in-place turns. Each clip has 276–500 frames at 50 Hz. To use other file locations,
+pass `--data-path /path/to/kinora.pkl /path/to/amp8.pkl` to `run_train.sh`.
+
+The probabilities apply to reference resets, 250-step expert rollouts and
+8-step expert samples. Individual batches fluctuate. Tracking evaluates all
+1,614 clips and updates EMD priorities within each source, preserving its total
+probability. Half of the environments still use expert rollouts. The replay
+buffer contains the resulting policy transitions without a source quota.
+Check `training.env.motion_data_path` and `training.env.data_mix_weights` in
+`effective_config.json` and the `Motion source mix` startup log. Compare against
+the original run on the 1,599 shared Kinora clips for a like-for-like metric.
+
+### Independent speed commands for Casbot02
+
+`rp1_velocity_amp_command` uses the same two PKLs, 697-input Actor, velocity
+estimator, reward weights, randomization and 384M schedule as `rp1_velocity_amp`.
+It assigns a fixed role to each environment on each rank. Rounding at the
+default 1,024 environments per GPU gives the following counts.
+
+| Rollout role | Target | Per GPU | Eight GPUs |
+| --- | ---: | ---: | ---: |
+| Kinora reference | 45% | 461 | 3,688 |
+| AMP8 reference | 5% | 51 | 408 |
+| Uncommanded z exploration | 45% | 461 | 3,688 |
+| Independent velocity and heading | 5% | 51 | 408 |
+
+The first two groups still draw 250-step segments with EMD priorities within
+their own source. Reference resets and FB expert batches retain the 90/10 mix.
+Exploration retains UFO's mixed z buffer and has no velocity labels. These
+percentages describe collection, not replay minibatch quotas.
+
+Each command environment samples every 100 policy ticks (2 s at 50 Hz) and
+on its own reset. Six equally likely single-axis directions account for 6/9
+of draws, mixed sticks for 2/9 and standing for 1/9. Each active single axis
+has uniform magnitude in [0, 1]. Mixed axes share a unit budget. Limits from
+the AMP8 strides are +0.807/−0.487 m/s forward/back, ±0.225 m/s lateral and
+±0.743 rad/s yaw. The gait mixer interpolates between three forward speeds.
+It smooths weights with a gain of 0.30 and uses the same weights for the
+phase-aligned latent, yaw-frame velocity and integrated heading target.
+The yaw target starts at the current pelvis heading on reset.
+
+The training process reconstructs the standing pose and eight cyclic strides
+from the training XML and the AMP8 clip metadata. The current Backward Encoder
+refreshes the table every 100 ticks, using an eight-successor window within
+each stride. No separately exported model, sim2sim directory or Reward Bank
+is required. A reset or command change ends the context critic's bootstrap.
+The new command lanes use the existing heading and planar velocity rewards.
+
+Check `rollout_envs_per_rank` and `agent.train.command_rollout` in
+`effective_config.json`. The training log reports `command/planar_error_mps`,
+`command/heading_error_rad` and `command/valid_fraction` for this group only.
+The valid fraction excludes reset transitions. Tracking continues to evaluate
+the original 1,614 motion clips separately.
 
 The `rp1_half_penalty`, `rp1_half_action_rate`, `rp1_half_action_rate_half_mass` and `rp1_ff` launchers use the Kinora dataset
 `ufo/data/lafan_casbot02_50hz_10s.pkl` and the same 384M-step RP1 schedule

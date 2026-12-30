@@ -113,6 +113,14 @@ class FBcprAuxModelConfig(BaseModelConfig):
         return FBcprAuxModel(obs_space, action_dim, self)
 
 
+class CommandRolloutConfig(pydantic.BaseModel):
+    """Independent speed-command lanes as a fraction of all local environments."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", frozen=True, strict=True)
+    percentage: float = pydantic.Field(gt=0, lt=1, allow_inf_nan=False)
+    resample_steps: int = pydantic.Field(ge=2)
+
+
 class FBcprAuxAgentTrainConfig(BaseConfig):
     use_bf16_amp: bool = False
     lr_f: float = 3e-4
@@ -135,6 +143,7 @@ class FBcprAuxAgentTrainConfig(BaseConfig):
     rollout_expert_trajectories: bool = True
     rollout_expert_trajectories_length: int = 250
     rollout_expert_trajectories_percentage: float = 0.5
+    command_rollout: CommandRolloutConfig | None = None
     lr_discriminator: float = 1e-5
     lr_critic: float = 3e-4
     critic_target_tau: float = 0.005
@@ -165,10 +174,22 @@ class FBcprAuxAgentConfig(BaseConfig):
     aux_rewards: list[str] = AUX_REWARDS
     aux_rewards_scaling: dict[str, float] = AUX_REWARD_SCALES
 
+    @pydantic.model_validator(mode="after")
+    def _check_command_rollout(self):
+        command = self.train.command_rollout
+        if command is not None:
+            if not self.model.velocity_context or not self.train.rollout_expert_trajectories:
+                raise ValueError("Command rollouts require velocity context and expert trajectories")
+            if not 0 < self.train.rollout_expert_trajectories_percentage < 1 - command.percentage:
+                raise ValueError("Command rollouts must leave room for experts and random z exploration")
+        return self
+
     @pydantic.field_serializer("train", mode="wrap")
     def _serialize_train(self, train, handler):
         # Original checkpoints must remain readable by pre-context UFO builds.
         values = handler(train)
+        if train.command_rollout is None:
+            values.pop("command_rollout", None)
         if not self.model.velocity_context:
             for key in ("lr_context_critic", "reg_coeff_heading", "reg_coeff_velocity",
                         "heading_critic_pessimism_penalty", "velocity_critic_pessimism_penalty",
